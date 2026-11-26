@@ -258,26 +258,27 @@ function Base.iterate(
     nzval = adj.nzval
     @inbounds while true
         ptrs, v = _next_common(ptrs, it.ptrs_end, rowval)
-        if iszero(first(ptrs))
-            return nothing
-        elseif k > 0 && v == it.vertices[end + 1 - k]
+        iszero(first(ptrs)) && return nothing
+        # Sparse columns can skip vertices of the simplex, including when
+        # only some of the diagonal entries are stored.
+        while k > 0 && v < it.vertices[end + 1 - k]
             k -= 1
-        else
-            while k > 0 && v < it.vertices[end + 1 - k]
-                k -= 1
-            end
-            !A && k ≠ D && return nothing
+        end
+        !A && k ≠ D && return nothing
+        if k > 0 && v == it.vertices[end + 1 - k]
+            k -= 1
+            continue
+        end
 
-            new_vertices = TupleTools.insertafter(it.vertices, D - k, (v,))
-            new_edges = nzval[ptrs]
-            sx = unsafe_cofacet(it.filtration, it.simplex, new_vertices, v, new_edges)
-            if !isnothing(sx)
-                _sx::simplex_type(it.filtration, D) = sx
-                if isodd(k)
-                    _sx = -sx
-                end
-                return _sx, (ptrs, k)
+        new_vertices = TupleTools.insertafter(it.vertices, D - k, (v,))
+        new_edges = nzval[ptrs]
+        sx = unsafe_cofacet(it.filtration, it.simplex, new_vertices, v, new_edges)
+        if !isnothing(sx)
+            _sx::simplex_type(it.filtration, D) = sx
+            if isodd(k)
+                _sx = -sx
             end
+            return _sx, (ptrs, k)
         end
     end
 end

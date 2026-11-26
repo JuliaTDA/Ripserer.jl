@@ -35,7 +35,7 @@ end
 Calculate the radius of the space. This is used for default `thresholds`.
 """
 function radius(dists::AbstractMatrix)
-    return minimum(maximum(abs, dists[:, i]) for i in 1:size(dists, 1))
+    return minimum(maximum(abs, view(dists, :, i)) for i in 1:size(dists, 1))
 end
 function radius(dists::SparseMatrixCSC)
     return maximum(dists)

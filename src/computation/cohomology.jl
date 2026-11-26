@@ -5,7 +5,7 @@ This `struct` is used to compute cohomology. The `I` parameter sets whether the 
 algoritm is used or not.
 """
 struct CoboundaryMatrix{
-    I,T<:Number,F,S<:AbstractCell,R<:ReducedMatrix,B<:Chain{T},C<:Chain{T}
+    I,T<:Number,F,S<:AbstractCell,R<:ReducedMatrix,B<:Chain{T},C<:Chain{T},P
 }
     filtration::F
     reduced::R
@@ -13,10 +13,11 @@ struct CoboundaryMatrix{
     chain::C
     columns_to_reduce::Vector{S}
     columns_to_skip::Vector{S}
+    apparent_pairs::P
 end
 
 function CoboundaryMatrix{I}(
-    ::Type{T}, filtration, columns_to_reduce, columns_to_skip
+    ::Type{T}, filtration, columns_to_reduce, columns_to_skip, apparent_pairs=nothing
 ) where {I,T}
     S = eltype(columns_to_reduce)
     C = simplex_type(filtration, dim(S) + 1)
@@ -31,9 +32,11 @@ function CoboundaryMatrix{I}(
     chain = Chain{T,C}()
 
     return CoboundaryMatrix{
-        I,T,typeof(filtration),S,typeof(reduced),typeof(buffer),typeof(chain)
+        I,T,typeof(filtration),S,typeof(reduced),typeof(buffer),typeof(chain),
+        typeof(apparent_pairs),
     }(
-        filtration, reduced, buffer, chain, columns_to_reduce, columns_to_skip
+        filtration, reduced, buffer, chain, columns_to_reduce, columns_to_skip,
+        apparent_pairs,
     )
 end
 
@@ -44,11 +47,16 @@ is_implicit(::CoboundaryMatrix{I}) where {I} = I
 is_cohomology(::CoboundaryMatrix) = true
 ordering(::CoboundaryMatrix) = Base.Order.Forward
 
+_indexed_coboundary(::Nothing, filtration, simplex) = coboundary(filtration, simplex)
+
 function coboundary(matrix::CoboundaryMatrix, simplex::AbstractCell)
-    return coboundary(matrix.filtration, simplex)
+    return _indexed_coboundary(matrix.apparent_pairs, matrix.filtration, simplex)
 end
 
-function next_matrix(matrix::CoboundaryMatrix{I}, verbose) where {I}
+_implicit_facet(::Nothing, _) = nothing
+_implicit_facet(matrix::CoboundaryMatrix, row) = _implicit_facet(matrix.apparent_pairs, row)
+
+function next_matrix(matrix::CoboundaryMatrix{I}, verbose, apparent=nothing) where {I}
     C = simplex_type(matrix.filtration, dim(matrix) + 1)
     new_to_reduce = C[]
     new_to_skip = C[]
@@ -57,8 +65,9 @@ function next_matrix(matrix::CoboundaryMatrix{I}, verbose) where {I}
     if verbose
         progbar = ProgressUnknown("Assembling columns:")
     end
+    source = isnothing(apparent) ? matrix.filtration : apparent
     for simplex in columns_to_reduce(
-        matrix.filtration,
+        source,
         Iterators.flatten((matrix.columns_to_reduce, matrix.columns_to_skip)),
     )
         if haskey(matrix.reduced, simplex)
@@ -76,7 +85,7 @@ function next_matrix(matrix::CoboundaryMatrix{I}, verbose) where {I}
     @prog_print verbose '\r'
 
     return CoboundaryMatrix{I}(
-        field_type(matrix), matrix.filtration, new_to_reduce, new_to_skip
+        field_type(matrix), matrix.filtration, new_to_reduce, new_to_skip, apparent
     )
 end
 
@@ -129,6 +138,7 @@ end
 field_type(::BoundaryMatrix{<:Any,T}) where {T} = T
 dim(::BoundaryMatrix{<:Any,<:Any,<:Any,S}) where {S} = dim(S) - 1
 ordering(::BoundaryMatrix) = Base.Order.Reverse
+_implicit_facet(::BoundaryMatrix, _) = nothing
 
 is_implicit(::BoundaryMatrix{I}) where {I} = I
 is_cohomology(::BoundaryMatrix) = false
@@ -158,7 +168,8 @@ function initialize_coboundary!(matrix, column)
     for cofacet in coboundary(matrix, column)
         if emergent_check && birth(cofacet) == birth(column)
             emergent_check = false
-            if !haskey(matrix.reduced, cofacet)
+            if !haskey(matrix.reduced, cofacet) &&
+                isnothing(_implicit_facet(matrix, cofacet))
                 return ChainElement{typeof(cofacet),field_type(matrix)}(cofacet)
             end
         end
@@ -238,9 +249,13 @@ function reduce_column!(matrix, column_to_reduce)
     pivot = initialize_coboundary!(matrix, column_to_reduce)
     while !isnothing(pivot)
         column = matrix.reduced[pivot]
-        isempty(column) && break
-
-        add!(matrix, column, pivot)
+        if isempty(column)
+            facet = _implicit_facet(matrix, simplex(pivot))
+            isnothing(facet) && break
+            add!(matrix, (ChainElement{typeof(facet),field_type(matrix)}(facet),), pivot)
+        else
+            add!(matrix, column, pivot)
+        end
         pivot = heappop!(matrix.chain, ordering(matrix))
     end
     if !isnothing(pivot)

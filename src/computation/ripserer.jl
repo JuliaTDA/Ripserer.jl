@@ -209,20 +209,35 @@ function _ripserer(
     return _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, true)
 end
 
+_terminal_rips_pairs(::AbstractFiltration) = nothing
+
 function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
     result = PersistenceDiagram[]
     zeroth, to_reduce, to_skip = zeroth_intervals(
-        filtration, cutoff, verbose, field, _reps(reps, 0)
+        filtration, cutoff, verbose, field, _reps(reps, 0); h0_only=iszero(dim_max)
     )
     push!(result, zeroth)
     if dim_max > 0
-        matrix = CoboundaryMatrix{implicit}(field, filtration, to_reduce, to_skip)
+        # Only omit pairs in the final dimension. Earlier columns are needed
+        # as faces when assembling the next coboundary matrix.
+        apparent = if !parallel && implicit && field === Mod{2} && cutoff >= 0 &&
+            !_reps(reps, dim_max) && !isempty(to_reduce)
+            _terminal_rips_pairs(filtration)
+        end
+        if !isnothing(apparent) && dim_max == 1
+            filter!(c -> !_implicit_pair(apparent, c), to_reduce)
+        end
+        matrix = CoboundaryMatrix{implicit}(
+            field, filtration, to_reduce, to_skip, dim_max == 1 ? apparent : nothing
+        )
         for dim in 1:dim_max
             diagram = compute_intervals!(matrix, cutoff, verbose, _reps(reps, dim);
                 parallel_apparent=parallel && dim >= 2)
             push!(result, diagram)
             if dim < dim_max
-                matrix = next_matrix(matrix, verbose)
+                matrix = next_matrix(
+                    matrix, verbose, dim + 1 == dim_max ? apparent : nothing
+                )
             end
         end
     end
@@ -234,7 +249,7 @@ function _ripserer(
 )
     result = PersistenceDiagram[]
     zeroth, to_reduce, to_skip = zeroth_intervals(
-        filtration, cutoff, verbose, field, _reps(reps, 0)
+        filtration, cutoff, verbose, field, _reps(reps, 0); h0_only=iszero(dim_max)
     )
     push!(result, zeroth)
     if dim_max > 0
@@ -255,7 +270,7 @@ function _ripserer(
 )
     result = PersistenceDiagram[]
     zeroth, to_reduce, to_skip = zeroth_intervals(
-        filtration, cutoff, verbose, field, _reps(reps, 0)
+        filtration, cutoff, verbose, field, _reps(reps, 0); h0_only=iszero(dim_max)
     )
     push!(result, zeroth)
     if dim_max > 0

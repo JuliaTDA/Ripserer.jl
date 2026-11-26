@@ -1,5 +1,8 @@
 # Unreleased
 
+* Speed up dense Rips barcodes with a spanning forest for H₀-only requests and
+  indexed apparent pairs in the highest dimension of implicit F₂ cohomology.
+* Fix repeated vertices in sparse Rips cofacets with a partially stored diagonal.
 * Add opt-in automatic radius-graph selection for large, sparse Euclidean clouds.
 * Prototype parallel apparent-pair discovery ahead of H₂/H₃ pivot reduction.
 * Reuse edge positions during backward collapse scans.

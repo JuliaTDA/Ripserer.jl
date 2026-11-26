@@ -1,0 +1,144 @@
+# Threshold adjacency, packed by column. Final-dimensional reduction uses the
+# same common-neighbor index to enumerate cofacets and recover omitted pairs.
+struct _RipsApparentPairs{F}
+    filtration::F
+    neighbors::Matrix{UInt64}
+end
+
+function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}) where {I,T}
+    n = nv(rips)
+    neighbors = zeros(UInt64, cld(n, 64), n)
+    @inbounds for v in 1:n, w in (v + 1):n
+        e = rips.adj[w, v]
+        if !iszero(e) && !(e > threshold(rips))
+            neighbors[((w - 1) >>> 6) + 1, v] |= one(UInt64) << ((w - 1) & 63)
+            neighbors[((v - 1) >>> 6) + 1, w] |= one(UInt64) << ((v - 1) & 63)
+        end
+    end
+    return _RipsApparentPairs(rips, neighbors)
+end
+
+# Enumerate common neighbors in descending vertex order. The word
+# intersection skips vertices which cannot form a cofacet at the threshold.
+struct _CommonNeighbors{V}
+    masks::Matrix{UInt64}
+    vertices::V
+    lower::Int
+end
+
+Base.IteratorSize(::Type{<:_CommonNeighbors}) = Base.SizeUnknown()
+Base.eltype(::Type{_CommonNeighbors{V}}) where {V} = eltype(V)
+
+@inline function _common_mask(it, block)
+    return @inbounds mapreduce(v -> it.masks[block, v], &, it.vertices)
+end
+
+@inline function Base.iterate(
+    it::_CommonNeighbors, (block, mask)=(size(it.masks, 1) + 1, zero(UInt64))
+)
+    @inbounds while iszero(mask)
+        block -= 1
+        block > (it.lower >>> 6) || return nothing
+        mask = _common_mask(it, block)
+    end
+    bit = 63 - leading_zeros(mask)
+    w = (block - 1) * 64 + bit + 1
+    w > it.lower || return nothing
+    return oftype(first(it.vertices), w), (block, mask ⊻ (one(UInt64) << bit))
+end
+
+function _indexed_cofacet(filtration, column, vs, w)
+    larger = count(v -> v > w, vs)
+    face = TupleTools.insertafter(vs, larger, (w,))
+    S = simplex_type(filtration, dim(column) + 1)
+    sx = unsafe_cofacet(filtration, column, face, w)::S
+    return isodd(length(vs) - larger) ? -sx : sx
+end
+
+function _indexed_coboundary(pairs::_RipsApparentPairs, filtration, column)
+    vs = vertices(column)
+    neighbors = _CommonNeighbors(pairs.neighbors, vs, 0)
+    return (_indexed_cofacet(filtration, column, vs, w) for w in neighbors)
+end
+
+@inline function _has_equal_cofacet_above(pairs, vs, grade, lower)
+    for w in _CommonNeighbors(pairs.neighbors, vs, Int(lower))
+        all(v -> pairs.filtration.adj[w, v] <= grade, vs) && return true
+    end
+    return false
+end
+
+# Among equal-grade cofacets, adding the largest possible vertex gives the
+# oldest cofacet. If the new vertex exceeds every vertex of the column,
+# deleting it gives the youngest facet. The pair is therefore apparent.
+function _implicit_pair(pairs::_RipsApparentPairs, column)
+    vs = vertices(column)
+    return _has_equal_cofacet_above(pairs, vs, birth(column), first(vs))
+end
+
+# The omitted column is its pivot's facet opposite the largest vertex. Check
+# both the grade and the absence of an older cofacet before using it over F₂.
+function _implicit_facet(pairs::_RipsApparentPairs, cofacet)
+    vs = vertices(cofacet)
+    face = Base.tail(vs)
+    facet = unsafe_simplex(pairs.filtration, Val(dim(cofacet) - 1), face)
+    if !isnothing(facet) && birth(facet) == birth(cofacet) &&
+        !_has_equal_cofacet_above(pairs, face, birth(cofacet), first(vs))
+        return facet
+    end
+    return nothing
+end
+
+# During assembly the parent vertices are already known. Test the new column
+# before constructing its simplex index or reserving space in the next matrix.
+function _unpaired_cofacet(pairs, column, vs, w)
+    grade = max(birth(column), maximum(v -> pairs.filtration.adj[w, v], vs))
+    face = (w, vs...)
+    _has_equal_cofacet_above(pairs, face, grade, w) && return nothing
+    S = simplex_type(pairs.filtration, dim(column) + 1)
+    return S(index(face), grade)
+end
+
+function columns_to_reduce(pairs::_RipsApparentPairs, faces)
+    return Iterators.flatten(imap(faces) do column
+        vs = vertices(column)
+        neighbors = _CommonNeighbors(pairs.neighbors, vs, Int(first(vs)))
+        cofacets = (_unpaired_cofacet(pairs, column, vs, w) for w in neighbors)
+        Iterators.filter(!isnothing, cofacets)
+    end)
+end
+
+# Prim's algorithm needs one candidate per remaining vertex. Using the full
+# simplex order makes its forest identical to the edges accepted by Kruskal,
+# including the death simplices and the order of merges at tied grades.
+function _sorted_h0_edges(rips::Rips{I,T,<:Matrix}) where {I,T}
+    S = edge_type(rips)
+    forest = S[]
+    u = nv(rips)
+    remaining = collect(1:(u - 1))
+    best = fill!(Vector{Union{Nothing,S}}(undef, u), nothing)
+    while !isempty(remaining)
+        next_slot = lastindex(remaining)
+        closest = nothing
+        @inbounds for (slot, v) in enumerate(remaining)
+            grade = rips.adj[v, u]
+            edge = best[v]
+            if !iszero(grade) && !(grade > threshold(rips))
+                candidate = S(index((max(u, v), min(u, v))), grade)
+                if isnothing(edge) || isless(candidate, edge)
+                    best[v] = edge = candidate
+                end
+            end
+            if !isnothing(edge) && (isnothing(closest) || isless(edge, closest))
+                closest = edge
+                next_slot = slot
+            end
+        end
+        # If no edge crosses the cut, start another component.
+        isnothing(closest) || push!(forest, closest)
+        u = remaining[next_slot]
+        remaining[next_slot] = last(remaining)
+        pop!(remaining)
+    end
+    return sort!(forest)
+end

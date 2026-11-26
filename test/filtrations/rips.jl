@@ -50,6 +50,12 @@ end
     @test maximum(adj) ≤ threshold(filtration)
 end
 
+@testset "Sparse cofacets with a partially stored diagonal" begin
+    f = Rips(sparse([0 1 1; 1 1 1; 1 1 0]))
+    edge = simplex(f, Val(1), (3, 2))
+    @test vertices(only(TDARipserer.coboundary(f, edge))) == (3, 2, 1)
+end
+
 @testset "Construction does not alter input" begin
     dist = [
         0 9 1 2

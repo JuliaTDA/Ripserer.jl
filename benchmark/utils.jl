@@ -1,12 +1,12 @@
 using CSV
 using SparseArrays
 
-function load_points(filename)
-    # ripser uses Float32
-    table = CSV.File(filename; header=0, types=Float32, delim=' ')
+function load_points(filename, T=Float32)
+    # ripser uses Float32 by default
+    table = CSV.File(filename; header=0, types=T, delim=' ')
     nrow = length(table)
     dim = length(table[1])
-    result = Vector{NTuple{dim,Float32}}(undef, nrow)
+    result = Vector{NTuple{dim,T}}(undef, nrow)
     for i in 1:nrow
         result[i] = tuple(table[i]...)
     end

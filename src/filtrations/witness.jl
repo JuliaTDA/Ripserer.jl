@@ -60,40 +60,57 @@ function _witness(d, ids; max_dimension=2, threshold=Inf, verbose=false)
         throw(ArgumentError("max_dimension must be a nonnegative integer"))
     threshold = _witness_threshold(threshold)
     n = size(d, 2)
-    maxdim = min(max_dimension, n - 1)
+    maxdim = Int(min(max_dimension, n - 1))
     index_overflow_check(Tuple(reverse(collect((n - maxdim):n))))
     # AbstractCustomFiltration uses an edge adjacency even for a vertex-only complex.
     dicts = [Dict{Int,Float64}() for _ in 0:max(1, maxdim)]
     for i in 1:n
         dicts[1][i] = 0.0
     end
-    for k in 2:(maxdim + 1)
-        for subset in IterTools.subsets(1:n, k)
-            vs = Tuple(reverse(subset))
-            facet_values = [get(dicts[k - 1], index(Tuple(face)), Inf)
-                            for face in IterTools.subsets(vs, k - 1)]
-            lower = maximum(facet_values)
-            lower <= threshold || continue
-            inside = Set(vs)
-            raw = Inf
-            for w in axes(d, 1)
-                outer = Inf
-                inner = 0.0
-                for l in 1:n
-                    if l in inside
-                        inner = max(inner, d[w, l])
-                    else
-                        outer = min(outer, d[w, l])
-                    end
-                end
-                raw = min(raw, max(0.0, inner - outer))
-            end
-            value = max(lower, raw)
-            value <= threshold && (dicts[k][index(vs)] = value)
+    if maxdim > 0
+        # A simplex of size k misses at least one of the first k+1
+        # landmarks, unless it contains all landmarks.
+        ranks = Matrix{Int}(undef, min(maxdim + 2, n), size(d, 1))
+        order = Vector{Int}(undef, n)
+        for w in axes(d, 1)
+            ranked = partialsortperm!(order, view(d, w, :), axes(ranks, 1))
+            ranks[:, w] .= ranked
+        end
+        for k in 2:(maxdim + 1)
+            _witness_layer!(dicts[k], dicts[k - 1], d, ranks, threshold, Val(k))
         end
     end
     filtration = Custom{Int,Float64}(_adjacency_matrix(dicts), dicts, threshold)
     return Witness{Int,Float64}(filtration, ids, d)
+end
+
+function _witness_layer!(layer, facets, d, ranks, threshold, ::Val{K}) where {K}
+    n = size(d, 2)
+    for simplex in IterTools.subsets(n:-1:1, Val(K))
+        lower = 0.0
+        for face in IterTools.subsets(simplex, Val(K - 1))
+            lower = max(lower, get(facets, index(face), Inf))
+        end
+        lower <= threshold || continue
+        value = K == n ? lower : _weak_witness_grade(d, ranks, simplex, lower)
+        value <= threshold && (layer[index(simplex)] = value)
+    end
+    return nothing
+end
+
+function _weak_witness_grade(d, ranks, simplex::NTuple{K,Int}, lower) where {K}
+    raw = Inf
+    @inbounds for w in axes(d, 1)
+        inner = maximum(l -> d[w, l], simplex)
+        for k in 1:(K + 1)
+            l = ranks[k, w]
+            l in simplex && continue
+            raw = min(raw, max(0.0, inner - d[w, l]))
+            break
+        end
+        raw <= lower && return lower
+    end
+    return raw
 end
 
 function Witness(points::AbstractVector, landmarks; metric=Euclidean(), kwargs...)

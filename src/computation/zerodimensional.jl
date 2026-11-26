@@ -97,6 +97,8 @@ function interval(dset::DisjointSetsWithBirth, filtration, vertex, edge, cutoff,
     end
 end
 
+_sorted_h0_edges(filtration) = sort!(edges(filtration))
+
 """
     zeroth_intervals(filtration, cutoff, verbose, field_type, reps)
 
@@ -106,8 +108,11 @@ Only keep intervals with desired birth/death `cutoff`. Compute homology with coe
 `field_type`. If `reps` is `true`, compute representative cocycles. Show a progress bar if
 `verbose` is set.
 """
-function zeroth_intervals(filtration, cutoff, verbose, ::Type{F}, reps) where {F}
-    return zeroth_intervals(filtration, cutoff, verbose, F, reps, sort!(edges(filtration)))
+function zeroth_intervals(
+    filtration, cutoff, verbose, ::Type{F}, reps; h0_only=false
+) where {F}
+    simplices = h0_only ? _sorted_h0_edges(filtration) : sort!(edges(filtration))
+    return zeroth_intervals(filtration, cutoff, verbose, F, reps, simplices)
 end
 
 function zeroth_intervals(filtration, cutoff, verbose, ::Type{F}, reps, simplices) where {F}
@@ -134,7 +139,7 @@ function zeroth_intervals(filtration, cutoff, verbose, ::Type{F}, reps, simplice
             int = interval(dset, filtration, last_vertex, edge, cutoff, reps)
             !isnothing(int) && push!(intervals, int)
 
-            union!(dset, i, j)
+            root_union!(dset, i, j)
             push!(to_skip, edge)
         else
             push!(to_reduce, edge)

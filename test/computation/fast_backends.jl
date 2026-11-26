@@ -143,3 +143,54 @@ end
     end
     @test_throws ArgumentError ripserer([(0.0,), (1.0,)]; alg=:parallel_cohomology, modulus=3)
 end
+
+# Interval equality compares endpoints. Include simplex indices to check how
+# ties are broken, especially when an equal-grade pair is recovered on demand.
+function _simplex_signature(diagram)
+    return map(diagram) do b
+        death_index = isnothing(death_simplex(b)) ? nothing : index(death_simplex(b))
+        (birth(b), death(b), index(birth_simplex(b)), death_index)
+    end
+end
+
+@testset "Dense H₀ spanning forest" begin
+    D = [-3 -2 -2  5  5  5
+         -2 -2 -2  5  5  5
+         -2 -2 -3  5  5  5
+          5  5  5  1  2  2
+          5  5  5  2  2  2
+          5  5  5  2  2  1]
+    for limit in (-4, -3, -2, 1, 2, 5), cutoff in (-1, 0, 1)
+        f = Rips{Int32}(D; threshold=limit)
+        reference = first(PH.zeroth_intervals(f, cutoff, false, Mod{3}, true))
+        for alg in (:cohomology, :involuted, :homology)
+            result = only(ripserer(f; dim_max=0, alg, cutoff, modulus=3, reps=true))
+            @test _simplex_signature(result) == _simplex_signature(reference)
+            @test representative.(result) == representative.(reference)
+        end
+    end
+end
+
+@testset "Implicit terminal Rips pairs" begin
+    rng = MersenneTwister(2026)
+    # Cross 64-bit word boundaries, with isolated vertices between the cliques.
+    active = [1, 2, 3, 4, 5, 31, 62, 63, 64, 65, 66, 126, 127, 128, 129, 130]
+    D = fill(6.0f0, 130, 130)
+    for i in axes(D, 1)
+        D[i, i] = rand(rng, -1:1)
+    end
+    for u in active, v in active
+        u > v && (D[u, v] = D[v, u] = rand(rng, 1:4))
+    end
+    for limit in (1, 2, 4), dim_max in 1:3, cutoff in (0, 1)
+        dense = Rips(D; threshold=limit)
+        ref = ripserer(Rips(sparse(D); threshold=limit); dim_max, cutoff)
+        result = ripserer(dense; dim_max, cutoff)
+        @test _simplex_signature.(result) == _simplex_signature.(ref)
+    end
+    f = Rips{Int32}(D[active, active]; threshold=4)
+    for dim_max in 1:4
+        ref = ripserer(f; dim_max, reps=true)
+        @test _simplex_signature.(ripserer(f; dim_max)) == _simplex_signature.(ref)
+    end
+end

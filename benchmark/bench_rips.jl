@@ -26,6 +26,17 @@ for b in full_benchmarks
     end
 end
 
+suite["dense barcodes"] = BenchmarkGroup()
+for (name, dim, limit) in [
+    ("dragon2000", 0, Inf32), ("klein500", 2, 1.5f0), ("o3_1024", 3, 1.8f0)
+]
+    points = load_points(joinpath(@__DIR__, "data", name * ".pts"), Float64)
+    D = Float32.(TDARipserer.distances(points))
+    suite["dense barcodes"]["$name H$dim"] = @benchmarkable ripserer(
+        $D; dim_max=$dim, threshold=$limit
+    ) samples = 5
+end
+
 for b in sparse_benchmarks
     name = b.file
     data = load_data(joinpath(@__DIR__, "data", b.file))
