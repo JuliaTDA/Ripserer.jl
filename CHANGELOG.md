@@ -1,5 +1,92 @@
 # Unreleased
 
+* Precompile the 3D cubical backend on Julia 1.9 and later using small
+  deterministic inputs, including the large ranked kernels.
+* Sort continuous 3D cubical vertex grades in buckets and reuse the sort
+  workspace to reduce allocation while preserving exact grades and ties.
+* Extend the cubical pivot tree with a fifth level for large 3D volumes that
+  previously used heap reduction.
+* Store cubical links in six bits per word, so more ranked 3D volumes can
+  reuse the working cubemap for the links and square ranks.
+* Store ordered square IDs in unused cubemap slots during large ranked
+  reductions on one thread. Scan uncleared squares by bitset word.
+* Add backward edge collapse and iterative collapse passes for exact flag
+  persistence on moderate graphs. Jump to the next grade that invalidates the
+  current dominator without sorting the common neighbors. Reuse component ranks
+  and neighborhoods across passes, and sort large Float32 edge lists with
+  packed integer keys. Keep the active grade's neighborhoods in a bitset during
+  each backward sweep to test initial dominance without reading edge ranks.
+  Vectorize that subset test and pack surviving edge endpoints and grades
+  for later sweeps, keeping the ordering compact on large components.
+  Assemble sparse output directly from packed neighborhoods and use compact
+  endpoint arrays when relabeling components.
+  Reuse common-neighbor arrival ranks when an edge shifts in a dense
+  component. Read starting ranks from packed keys in later sweeps.
+  Pack grades and endpoints directly from dense Float32 matrices.
+  Allocate sorted edge lists once per disconnected component and skip
+  grouping when the input graph is connected.
+  Vectorize the intersection for later common neighbors and skip their
+  rank checks when the intersection is empty.
+* Use linear strides and compact candidate IDs in the 3D cubical H₀ and H₂
+  forests for large Float32 and Float64 volumes, preserving the grade tie order.
+* Store empty and singleton reduced tails in cubical H₁ pivot entries.
+  Select the pivot tree by square count to cover larger 3D volumes.
+* Reuse the temporary ranked cubemap for H₁ square ranks on very large
+  3D volumes. Single-threaded reductions also store links in the spare
+  bits of each working word and share counting-sort positions.
+* Rank continuous grades exactly in large 3D cubical volumes. Use integer
+  ranks for the forests and H₁, retain original endpoints and cell locations,
+  and materialize the original cubemap on demand.
+* Order packed-grade cubical H₁ columns by counting sort and assign pivot
+  slots only to square rows retained after apparent-pair projection.
+* Bucket 3D cubical primal edges and dual faces by grade after resolving
+  the local forests. Use wide cell keys for byte volumes that exceed the
+  24-bit ID range.
+* Construct persistence intervals directly in the original grade type
+  for packed 3D byte volumes. Select the packed H₁ pivot tree using the
+  active square count after projection.
+* Group neighboring rows of packed cubical H₁ tails into byte masks and
+  order byte intervals by exact persistence length. Account for dual
+  forest clearing when selecting continuous grade ranks.
+* Retain encoded vertices in lazy cubical results. Reconstruct the full
+  cubemap on access and continue to read previously serialized maps.
+* Count 3D primal and dual candidates by continuous grade rank using
+  32-bit cell identifiers. Use stable rank buckets for H₁ columns.
+* Validate dense Float32 and Float64 Rips distances in cache-sized tiles.
+  Read dense edges in column order during collapse and avoid copying the
+  input matrix when constructing a collapsed filtration directly.
+* Advance sparse cofacet cursors with scalar searches and stop restricted
+  enumeration at the largest vertex of the simplex.
+* Use packed cofacet enumeration and implicit apparent pairs in the terminal
+  dimension of dense-enough sparse Rips and edge-collapsed filtrations over F₂.
+* Speed up cubical filtration construction and the 2D/3D union-find backend.
+  Clear primal and dual forest pairs before reducing the remaining 3D H₁
+  cohomology with compact cofacet masks, implicit apparent pairs, and cached
+  reduced columns. Pack small ranges of integer grades and cell IDs into
+  32-bit keys for forest sorting and middle-dimensional reduction. On medium
+  to large volumes, eliminate apparent pivots whose substitution contains at
+  most one row, and reduce the working column with a hierarchical bitset.
+* Write 2D and 3D cubemap lines in one pass. Sort precomputed packed H₁ keys
+  and reuse the projected two- or three-row supports of apparent pairs.
+* Use local lower-star tables for paired 2D cubical sweeps and sort only
+  events with multiple earlier components. Pack normalized 8-bit levels
+  when their original floating-point grades round-trip exactly.
+* Speed up 2D cubical persistence with padded dual indices, primal pruning
+  after the reverse sweep, and scalar keys for event and interval sorting.
+* Use linear strides and compact parents in the packed 3D dual forest,
+  specialize H₁ column assembly by axis, and sort continuous grades with
+  integer prefixes. Overlap independent forest and matrix preparations on
+  large volumes when multiple Julia threads are available.
+* Use linear strides and 32-bit parents in the packed 3D primal forest.
+  Store cubical H₁ square ranks in half the slots and share storage for
+  edge cofacet masks and square apparent partners.
+* Use byte-valued cubemaps internally when computing 3D cubical persistence
+  directly from floating-point volumes with a lossless integer encoding.
+* Compute low-dimensional Float64 alpha grades with fixed-size circumcenter
+  formulas and prune distance scans for the default alpha threshold.
+* Retain cocircular tetrahedra produced by 3D Delaunay triangulation and check
+  ambiguous alpha sphere comparisons exactly. Retry with scaled lifted
+  coordinates when the triangulation omits distinct sites.
 * Speed up dense Rips barcodes with a spanning forest for H₀-only requests and
   indexed apparent pairs in the highest dimension of implicit F₂ cohomology.
 * Fix repeated vertices in sparse Rips cofacets with a partially stored diagonal.

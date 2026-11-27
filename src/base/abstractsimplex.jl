@@ -227,25 +227,31 @@ struct SparseCoboundary{A,D,I,F,S}
 end
 
 @propagate_inbounds @inline function _next_common(
-    ptrs::SVector{D,I}, ptrs_end::SVector{D,I}, rowval
+    ptrs::SVector{D,I}, ptrs_end::SVector{D,I}, rowval, lower=nothing
 ) where {D,I}
     ptrs = ptrs .- one(I)
     for i in 1:D
         ptrs[i] < ptrs_end[i] && return zero(ptrs), 0
     end
-    m = I(rowval[ptrs[2]])
+    m = I(rowval[ptrs[min(D, 2)]])
+    !isnothing(lower) && m <= lower && return zero(ptrs), m
     i = 1
     while true
         ptrs_i = ptrs[i]
         row = I(rowval[ptrs_i])
-        while row > m
-            ptrs -= SVector(ntuple(isequal(i), Val(D)))
-            ptrs_i -= one(I)
-            ptrs_i < ptrs_end[i] && return zero(ptrs), zero(eltype(rowval))
-            row = I(rowval[ptrs_i])
+        if row > m
+            bottom = ptrs_end[i]
+            # Advance this column with a scalar cursor before updating the tuple.
+            while row > m
+                ptrs_i -= one(I)
+                ptrs_i < bottom && return zero(ptrs), zero(eltype(rowval))
+                row = I(rowval[ptrs_i])
+            end
+            ptrs = Base.setindex(ptrs, ptrs_i, i)
         end
         i = ifelse(row == m, i + 1, 1)
         i > D && return ptrs, m
+        !isnothing(lower) && row <= lower && return zero(ptrs), row
         m = row
     end
 end
@@ -256,8 +262,10 @@ function Base.iterate(
     adj = adjacency_matrix(it.filtration)
     rowval = adj.rowval
     nzval = adj.nzval
+    # With restricted enumeration, every added vertex must exceed the simplex.
+    lower = A ? nothing : first(it.vertices)
     @inbounds while true
-        ptrs, v = _next_common(ptrs, it.ptrs_end, rowval)
+        ptrs, v = _next_common(ptrs, it.ptrs_end, rowval, lower)
         iszero(first(ptrs)) && return nothing
         # Sparse columns can skip vertices of the simplex, including when
         # only some of the diagonal entries are stored.

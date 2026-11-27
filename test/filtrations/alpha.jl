@@ -3,7 +3,7 @@ using TDARipserer
 using Suppressor
 using StaticArrays
 
-using TDARipserer: circumcenter_radius2
+using TDARipserer: _alpha_radius, circumcenter_radius2, radius
 
 include("interfacetest.jl")
 
@@ -29,6 +29,59 @@ else
         c4, r4 = circumcenter_radius2([SA[1, 0], SA[0, 0], SA[-1, 0]])
         c4 = [NaN, NaN]
         r4 = Inf
+    end
+
+    @testset "Fixed-size circumcenters and default radius" begin
+        a2 = SA[1e8, -1e8]
+        a3 = SA[1e8, -1e8, 1e8]
+        for (points, center, expected_r2) in (
+            (SVector(a2, a2 + SA[4, 0], a2 + SA[0, 6]), a2 + SA[2, 3], 13.0),
+            (SVector(a3, a3 + SA[4, 0, 0], a3 + SA[0, 6, 8]), a3 + SA[2, 3, 4], 29.0),
+            (SVector(a3, a3 + SA[4, 0, 0], a3 + SA[0, 6, 0], a3 + SA[0, 0, 8]),
+                a3 + SA[2, 3, 4], 29.0),
+        )
+            c, r2 = circumcenter_radius2(points)
+            @test c == center
+            @test r2 ≈ expected_r2
+        end
+        _, r2 = circumcenter_radius2(SVector(SA[-1.0, 0.0], SA[0.0, 0.0], SA[1.0, 0.0]))
+        @test r2 == Inf
+
+        points = [SA[0.0, 2.0], SA[1.0, 0.0], SA[-2.0, 0.0], SA[0.0, 2.0], SA[0.0, 0.0]]
+        @test _alpha_radius(points) === radius(points)
+        @test _alpha_radius(reverse(points)) === radius(points)
+        @test TDARipserer.threshold(Alpha(points)) === 2 * radius(points)
+    end
+
+    @testset "Coplanar tetrahedra in 3D alpha filtrations" begin
+        n = 5
+        step = 0.25
+        points = [(step * x, step * y, step * z) for z in 0:(n - 1)
+            for y in 0:(n - 1) for x in 0:(n - 1)]
+        for cloud in (points, reverse(points), [Int.(p ./ step) for p in points],
+            [Float32.(p) for p in points])
+            spacing = eltype(first(cloud)) <: Integer ? 1.0 : step
+            d0, d1, d2 = ripserer(Alpha, cloud; dim_max=2, threshold=Inf, cutoff=1e-10)
+            @test length(d0) == n^3
+            @test count(isinf, death.(d0)) == 1
+            @test all(d -> d ≈ spacing, filter(isfinite, death.(d0)))
+            @test length(d1) == 3n^2 * (n - 1) - n^3 + 1
+            @test all(b -> b ≈ spacing, birth.(d1))
+            @test all(d -> d ≈ sqrt(2) * spacing, death.(d1))
+            @test length(d2) == (n - 1)^3
+            @test all(b -> b ≈ sqrt(2) * spacing, birth.(d2))
+            @test all(d -> d ≈ sqrt(3) * spacing, death.(d2))
+        end
+
+        d2 = ripserer(Alpha, points; dim_max=2, threshold=1.5 * step, cutoff=1e-10)[3]
+        @test length(d2) == (n - 1)^3
+        @test all(b -> b ≈ sqrt(2) * step, birth.(d2))
+        @test all(isinf, death.(d2))
+
+        thin = [(x, y, 1e-6 * z) for (x, y, z) in points]
+        h0 = ripserer(Alpha, thin; dim_max=0, threshold=Inf)[1]
+        @test count(isinf, death.(h0)) == 1
+        @test count(d -> d ≈ 1e-6 * step, death.(h0)) == (n - 1) * n^2
     end
 
     @testset "Compare to Cechmate" begin

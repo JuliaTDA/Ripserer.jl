@@ -76,12 +76,17 @@ diagram, and the last is the (`dim_max`)-dimensional diagram.
 * `alg`: select the algorithm used in computation. The options are:
 
   - `:cohomology`: Default algorithm. When `reps` is set, intervals are equipped
-    with representative _co_cycles.
+    with representative _co_cycles. Implicit F₂ Rips reduction can use packed
+    cofacet enumeration and apparent pairs in the last dimension.
 
   - `:parallel_cohomology`: Experimental implicit Rips cohomology over F₂.
-    Discover apparent pairs in H₂ and above across Julia threads before serial
-    pivot reduction. Requires a nonnegative cutoff and no representatives in
-    H₂ or above. Use `alg=:cohomology` for the default reduction.
+    Reduce disconnected components of an edge-collapsed graph independently,
+    retaining global simplex IDs. When reducing a whole graph, discover
+    apparent pairs in H₂ and above across Julia threads before serial pivot
+    reduction. The packed terminal path can discover its own apparent pairs
+    for a sufficiently dense sparse graph.
+    Requires a nonnegative cutoff and no representatives in H₂ or above.
+    Use `alg=:cohomology` for the default reduction.
 
   - `:reduced_rips`: Exact `H₀` and `H₁` barcodes over F₂ for a vector of 2D or 3D
     Euclidean points. Uses pointwise Float64 distances, which can differ from the
@@ -95,8 +100,16 @@ diagram, and the last is the (`dim_max`)-dimensional diagram.
     [Kapulkin and Kershaw (2026)](https://arxiv.org/abs/2606.06310).
 
   - `:cubical_union_find`: Fast vertex lower-star cubical barcodes on 2D and 3D
-    arrays over F₂. Uses primal and dual union-find, with cohomology for
-    3D H₁, representatives, and zero-persistence pairs. See
+    arrays over F₂. In 2D, local lower-star tables remove zero pairs before
+    the primal and dual sweeps. In 3D, primal and dual union-find clear paired cells before
+    reducing the remaining 3D H₁ cohomology. The larger-grid reduction projects
+    apparent pairs with at most one remaining cofacet and uses a bit tree for
+    the working column. Calls with `Cubical` and a 3D floating-point array can
+    use a lossless byte encoding for integer grades. The returned filtration
+    retains the original grade type and decodes its cubemap on first access.
+    The general cohomology algorithm
+    handles representative and zero-persistence requests and explicit 3D H₁
+    reduction. Tied grades can select different birth and death cubes. See
     [Le Breton et al. (2026)](https://arxiv.org/abs/2606.04801).
 
   - `:homology`: Significantly slower than `:cohomology`, but finds representative
@@ -143,6 +156,12 @@ function ripserer(F::Type, args...; kwargs...)
         return _reduced_rips(F, args...; ripserer_kwargs..., filtration_kwargs...)
     end
     start_time = time_ns()
+    if F === Cubical && ripserer_kwargs.alg === :cubical_union_find && length(args) == 1
+        result = _try_byte_cubical(args[1], ripserer_kwargs, filtration_kwargs)
+        result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
+        result = _try_ranked_cubical(args[1], ripserer_kwargs, filtration_kwargs)
+        result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
+    end
     filtration = F(args...; verbose=ripserer_kwargs.verbose, filtration_kwargs...)
     return _ripserer(filtration, start_time; ripserer_kwargs...)
 end
@@ -184,9 +203,12 @@ function _ripserer(
     result = _ripserer(
         Val(alg), filtration, cutoff, verbose, field, dim_max, reps, implicit
     )
+    return _report_ripserer_time(result, start_time, verbose)
+end
+
+function _report_ripserer_time(result, start_time, verbose)
     elapsed = round((time_ns() - start_time) / 1e9; digits=3)
     @prog_println verbose "Done. Time: " ProgressMeter.durationstring(elapsed)
-
     return result
 end
 
@@ -206,10 +228,14 @@ function _ripserer(
         throw(ArgumentError("parallel cohomology requires implicit F₂ reduction and cutoff ≥ 0"))
     any(d -> _reps(reps, d), 2:dim_max) &&
         throw(ArgumentError("parallel cohomology does not support H₂ or higher representatives"))
+    if filtration isa EdgeCollapsedRips && Threads.nthreads() > 1 && !verbose && dim_max > 0
+        components = _component_cohomology(filtration, cutoff, field, dim_max, reps)
+        isnothing(components) || return components
+    end
     return _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, true)
 end
 
-_terminal_rips_pairs(::AbstractFiltration) = nothing
+_terminal_rips_pairs(::AbstractFiltration, _) = nothing
 
 function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
     result = PersistenceDiagram[]
@@ -220,9 +246,9 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
     if dim_max > 0
         # Only omit pairs in the final dimension. Earlier columns are needed
         # as faces when assembling the next coboundary matrix.
-        apparent = if !parallel && implicit && field === Mod{2} && cutoff >= 0 &&
+        apparent = if implicit && field === Mod{2} && cutoff >= 0 &&
             !_reps(reps, dim_max) && !isempty(to_reduce)
-            _terminal_rips_pairs(filtration)
+            _terminal_rips_pairs(filtration, parallel)
         end
         if !isnothing(apparent) && dim_max == 1
             filter!(c -> !_implicit_pair(apparent, c), to_reduce)
@@ -232,7 +258,7 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
         )
         for dim in 1:dim_max
             diagram = compute_intervals!(matrix, cutoff, verbose, _reps(reps, dim);
-                parallel_apparent=parallel && dim >= 2)
+                parallel_apparent=parallel && dim >= 2 && isnothing(matrix.apparent_pairs))
             push!(result, diagram)
             if dim < dim_max
                 matrix = next_matrix(

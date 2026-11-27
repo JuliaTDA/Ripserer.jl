@@ -10,7 +10,6 @@ module TDARipserer
 using Compat
 
 using Base: @propagate_inbounds
-using Base.Cartesian
 using LinearAlgebra
 using SparseArrays
 
@@ -100,6 +99,9 @@ include("computation/vineyards.jl")
 include("vendor/RedZeD.jl")
 include("computation/redzed.jl")
 include("computation/cubical_union_find.jl")
+include("computation/cubical_lower_stars.jl")
+include("computation/cubical_middle.jl")
+include("computation/cubical_pivot_tree.jl")
 
 include("extra/cycles.jl")
 include("extra/circularcoordinates.jl")
@@ -112,5 +114,11 @@ export OptimalChainResult, optimal_cycle, optimal_volume
 
 include("extra/workflows.jl")
 export delay_embedding, suggest_delay, sliding_window_ph, image_persistence
+
+using PrecompileTools: @setup_workload, @compile_workload
+
+if VERSION >= v"1.9"
+    include("precompile.jl")
+end
 
 end

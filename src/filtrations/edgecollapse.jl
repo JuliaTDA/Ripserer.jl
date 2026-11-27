@@ -84,12 +84,101 @@ function _not_dominated(buffer, graph::AbstractGraph, edge, removed=LazyFalses()
     return true
 end
 
-function _core_graph(filtration::Rips; verbose=false, backend=:auto)
-    backend in (:auto, :sparse, :packed) ||
-        throw(ArgumentError("collapse backend must be :auto, :sparse, or :packed"))
-    simplices = sort!(edges(filtration))
+@inline function _backward_float_order(grade::Float32)
+    bits = reinterpret(UInt32, grade)
+    sign_bit = UInt32(1) << 31
+    return iszero(bits & sign_bit) ? bits ⊻ sign_bit : ~bits
+end
+
+@inline function _backward_edge_grade(key::UInt64)
+    grade = UInt32(key >>> 32)
+    sign_bit = UInt32(1) << 31
+    bits = iszero(grade & sign_bit) ? ~grade : grade ⊻ sign_bit
+    return reinterpret(Float32, bits)
+end
+
+@inline _backward_edge_grade(edge) = birth(edge)
+
+_sort_backward_edges!(simplices) = sort!(simplices)
+
+function _sort_backward_edges!(simplices::Vector{Simplex{1,Float32,I}}) where {I}
+    # Sort the Float32 grade and reverse simplex index with one scalar key.
+    # Use the ordinary simplex order when the keys would not fit.
+    length(simplices) >= 4096 &&
+        all(e -> 0 < index(e) <= typemax(UInt32), simplices) || return sort!(simplices)
+    keys = map(simplices) do edge
+        grade = _backward_float_order(birth(edge))
+        return (UInt64(grade) << 32) | ~UInt32(index(edge))
+    end
+    sort!(keys)
+    @inbounds for i in eachindex(keys)
+        key = keys[i]
+        id = ~(key % UInt32)
+        simplices[i] = Simplex{1,Float32,I}(id, _backward_edge_grade(key))
+    end
+    return simplices
+end
+
+_collapse_edges(filtration::Rips) = edges(filtration)
+
+function _collapse_edges(filtration::Rips{I,T,<:Matrix}) where {I,T}
+    result = edge_type(filtration)[]
+    # The collapse sorts these edges afterward, so visit the upper triangle
+    # in column order, matching the entries read by unsafe_simplex.
+    @inbounds for v in 2:nv(filtration), u in 1:(v - 1)
+        edge = unsafe_simplex(filtration, Val(1), (v, u))
+        isnothing(edge) || push!(result, edge)
+    end
+    return result
+end
+
+struct _PackedBackwardEndpoints <: AbstractVector{UInt32}
+    keys::Vector{UInt64}
+end
+
+Base.IndexStyle(::Type{_PackedBackwardEndpoints}) = IndexLinear()
+Base.size(edges::_PackedBackwardEndpoints) = size(edges.keys)
+@inline @propagate_inbounds function Base.getindex(edges::_PackedBackwardEndpoints, i::Int)
+    return ~(edges.keys[i] % UInt32)
+end
+
+_backward_dense_edge_keys(::Rips) = nothing
+
+function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) where {I}
+    n = nv(filtration)
+    # With UInt16 endpoints, every edge index fits in Int32 or wider.
+    256 <= n <= typemax(UInt16) && I <: Union{Int32,Int64,Int128} || return nothing
+    matrix = adjacency_matrix(filtration)
+    cutoff = threshold(filtration)
+    keys = UInt64[]
+    # Endpoint order (v, u) is the edge's simplex-index order. Store its
+    # reverse along with the grade so the sort matches the simplex order on ties.
+    @inbounds for v in 2:n, u in 1:(v - 1)
+        weight = matrix[u, v]
+        (iszero(weight) || weight > cutoff) && continue
+        grade = _backward_float_order(ifelse(weight > -Inf32, weight, -Inf32))
+        push!(keys, (UInt64(grade) << 32) | ~_pack_backward_endpoints(u, v))
+    end
+    sort!(keys)
+    return keys
+end
+
+function _core_graph(filtration::Rips; verbose=false, backend=:auto, passes=1)
+    backend in (:auto, :sparse, :packed, :backward) ||
+        throw(ArgumentError("collapse backend must be :auto, :sparse, :packed, or :backward"))
+    if backend === :backward
+        keys = _backward_dense_edge_keys(filtration)
+        if !isnothing(keys)
+            endpoints = _PackedBackwardEndpoints(keys)
+            return _backward_core_graph(filtration, keys, endpoints, verbose, passes)
+        end
+    end
+    simplices = _collapse_edges(filtration)
+    backend === :backward ? _sort_backward_edges!(simplices) : sort!(simplices)
     endpoints = [minmax(Int.(vertices(e))...) for e in simplices]
-    if backend === :packed ||
+    if backend === :backward
+        return _backward_core_graph(filtration, simplices, endpoints, verbose, passes)
+    elseif backend === :packed ||
             (backend === :auto && _prefer_packed_collapse(nv(filtration), length(simplices)))
         return _packed_core_graph(filtration, simplices, endpoints, verbose)
     end
@@ -297,6 +386,468 @@ function _packed_core_graph(filtration::Rips{<:Any,T}, simplices, endpoints, ver
     return _collapsed_adjacency(filtration, endpoints, state.retained, weights)
 end
 
+# A witness must cover the whole current closed neighborhood. The bitset
+# rejects missing links before consulting the ranks of the remaining links.
+function _backward_dominator(adjacency, ranks, common, active, u, v, rank)
+    @inbounds for w in active
+        (w == u || w == v) && continue
+        covered = true
+        for k in eachindex(common)
+            if !iszero(common[k] & ~adjacency[k, w])
+                covered = false
+                break
+            end
+        end
+        covered && all(z -> @inbounds(ranks[z, w] <= rank), active) && return w
+    end
+    return zero(eltype(active))
+end
+
+# The frontier intersection contains the neighbors that have arrived by the
+# starting grade. Cache the arrival ranks of the rest while testing its witness.
+function _frontier_failure!(arrival_cache, adjacency, ranks, common, future_words, u, v, apex)
+    failure = typemax(Int32)
+    # Intersect whole words before looking up ranks. Many witnesses have
+    # no later common neighbors, so the vectorized scan can finish here.
+    joined = zero(UInt64)
+    @inbounds @simd for k in eachindex(common)
+        bits = adjacency[k, u] & adjacency[k, v] & ~common[k]
+        future_words[k] = bits
+        joined |= bits
+    end
+    iszero(joined) && return failure, isnothing(arrival_cache) ? nothing : 0
+
+    n_future = 0
+    @inbounds for k in eachindex(common)
+        bits = future_words[k]
+        first_vertex = Int32(64 * (k - 1) + 1)
+        while !iszero(bits)
+            z = first_vertex + unsafe_trunc(Int32, trailing_zeros(bits))
+            arrival = max(ranks[z, u], ranks[z, v])
+            if !isnothing(arrival_cache)
+                n_future += 1
+                arrival_cache[n_future] = (arrival, z)
+            end
+            if ranks[z, apex] > arrival
+                failure = min(failure, arrival)
+            end
+            bits &= bits - UInt64(1)
+        end
+    end
+    return failure, isnothing(arrival_cache) ? nothing : n_future
+end
+
+function _initial_shift!(adjacency, ranks, common, active, future, u, v, rank, ::Nothing)
+    remaining = 0
+    @inbounds for k in eachindex(common)
+        present = zero(UInt64)
+        bits = adjacency[k, u] & adjacency[k, v]
+        first_vertex = Int32(64 * (k - 1) + 1)
+        while !iszero(bits)
+            z = first_vertex + unsafe_trunc(Int32, trailing_zeros(bits))
+            arrival = max(ranks[z, u], ranks[z, v])
+            if arrival <= rank
+                push!(active, z)
+                present |= bits & -bits
+            else
+                remaining += 1
+                future[remaining] = (arrival, z)
+            end
+            bits &= bits - UInt64(1)
+        end
+        common[k] = present
+    end
+    return remaining
+end
+
+function _initial_shift!(adjacency, ranks, common, active, future, u, v, rank, n_future::Int)
+    remaining = 0
+    # Admit every neighbor at the new grade, including tied arrivals.
+    @inbounds for i in 1:n_future
+        arrival, z = future[i]
+        if arrival <= rank
+            common[_collapse_word(z)] |= _collapse_bit(z)
+        else
+            remaining += 1
+            future[remaining] = (arrival, z)
+        end
+    end
+    @inbounds for k in eachindex(common)
+        bits = common[k]
+        first_vertex = Int32(64 * (k - 1) + 1)
+        while !iszero(bits)
+            push!(active, first_vertex + unsafe_trunc(Int32, trailing_zeros(bits)))
+            bits &= bits - UInt64(1)
+        end
+    end
+    return remaining
+end
+
+function _shift_edge!(adjacency, ranks, common, active, future, n_future, u, v, rank)
+    empty!(active)
+    remaining = _initial_shift!(adjacency, ranks, common, active, future, u, v, rank, n_future)
+    while true
+        apex = _backward_dominator(adjacency, ranks, common, active, u, v, rank)
+        iszero(apex) && return rank
+        # Jump to the first grade at which a new neighbor invalidates the witness.
+        failure = typemax(Int32)
+        @inbounds for i in 1:remaining
+            arrival, z = future[i]
+            if ranks[z, apex] > arrival
+                failure = min(failure, arrival)
+            end
+        end
+        failure == typemax(Int32) && return zero(rank)
+        rank = failure
+        keep = 0
+        @inbounds for i in 1:remaining
+            arrival, z = future[i]
+            if arrival <= rank
+                push!(active, z)
+                common[_collapse_word(z)] |= _collapse_bit(z)
+            else
+                keep += 1
+                future[keep] = (arrival, z)
+            end
+        end
+        remaining = keep
+    end
+end
+
+# At an edge's starting grade, the sweep already has its exact neighborhood
+# graph. Test for a witness with packed subset checks before reading any ranks.
+function _frontier_dominator!(frontier, common, u, v)
+    @inbounds for k in eachindex(common)
+        common[k] = frontier[k, u] & frontier[k, v]
+    end
+    @inbounds for k in eachindex(common)
+        candidates = common[k]
+        k == _collapse_word(u) && (candidates &= ~_collapse_bit(u))
+        k == _collapse_word(v) && (candidates &= ~_collapse_bit(v))
+        while !iszero(candidates)
+            w = 64 * (k - 1) + trailing_zeros(candidates) + 1
+            missing = zero(UInt64)
+            @simd for j in eachindex(common)
+                missing |= common[j] & ~frontier[j, w]
+            end
+            iszero(missing) && return w
+            candidates &= candidates - UInt64(1)
+        end
+    end
+    return 0
+end
+
+@inline function _erase_collapse_edge!(graph, u, v)
+    @inbounds graph[_collapse_word(u), v] &= ~_collapse_bit(u)
+    @inbounds graph[_collapse_word(v), u] &= ~_collapse_bit(v)
+    return nothing
+end
+
+@inline _backward_edge_vertices(edge::Tuple) = edge
+
+@inline function _backward_edge_vertices(pair::UInt32)
+    return Int(pair % UInt16), Int(pair >>> 16)
+end
+
+@inline _backward_edge_vertices(key::UInt64) = _backward_edge_vertices(~(key % UInt32))
+
+@inline _pack_backward_endpoints(u, v) = (UInt32(v) << 16) | UInt32(u)
+
+@inline function _backward_edge_key(edge::Tuple, rank)
+    # Lexicographic order on (v, u) is the simplex order for edges, even
+    # after the vertices of a component are renumbered in increasing order.
+    return _backward_edge_key(_pack_backward_endpoints(edge...), rank)
+end
+
+@inline function _backward_edge_key(pair::UInt32, rank)
+    return (UInt64(rank) << 32) | UInt64(~pair)
+end
+
+@inline function _backward_edge_key(key::UInt64, rank)
+    return (UInt64(rank) << 32) | UInt64(key % UInt32)
+end
+
+function _surviving_backward_keys(endpoints, ranks)
+    keys = UInt64[]
+    @inbounds for edge in endpoints
+        rank = ranks[_backward_edge_vertices(edge)...]
+        rank == typemax(Int32) && continue
+        push!(keys, _backward_edge_key(edge, rank))
+    end
+    return keys
+end
+
+# A pending edge has kept its starting rank, which later sweeps already pack.
+@inline _backward_order_rank(ranks, key::UInt64) = (key >>> 32) % Int32
+@inline _backward_order_rank(ranks, edge) = @inbounds ranks[_backward_edge_vertices(edge)...]
+
+# Process equal starting grades together. An edge that shifts or disappears
+# leaves the frontier immediately, while an unchanged edge stays through its
+# grade. The full adjacency and ranks still serve jumps to later grades.
+function _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
+                          order, verbose, arrival_cache, following=nothing)
+    copyto!(frontier, adjacency)
+    changed = false
+    i = lastindex(order)
+    verbose && (progbar = Progress(length(order); desc="Collapsing edges backward..."))
+    @inbounds while i >= firstindex(order)
+        top = i
+        initial = _backward_order_rank(ranks, order[i])
+        while true
+            edge = order[i]
+            u, v = _backward_edge_vertices(edge)
+            rank = initial
+            apex = _frontier_dominator!(frontier, common, u, v)
+            if !iszero(apex)
+                failure, n_future =
+                    _frontier_failure!(arrival_cache, adjacency, ranks, common, future_words,
+                                       u, v, apex)
+                rank = failure == typemax(Int32) ? Int32(0) :
+                    _shift_edge!(adjacency, ranks, common, active, future, n_future, u, v, failure)
+            end
+            if iszero(rank)
+                ranks[u, v] = ranks[v, u] = typemax(Int32)
+                _erase_collapse_edge!(adjacency, u, v)
+            else
+                if rank != initial
+                    ranks[u, v] = ranks[v, u] = rank
+                end
+                isnothing(following) || push!(following, _backward_edge_key(edge, rank))
+            end
+            changed |= rank != initial
+            verbose && next!(progbar)
+            i -= 1
+            if i < firstindex(order) || _backward_order_rank(ranks, order[i]) != initial
+                for j in (i + 1):top
+                    a, b = _backward_edge_vertices(order[j])
+                    _erase_collapse_edge!(frontier, a, b)
+                end
+                break
+            end
+            rank == initial || _erase_collapse_edge!(frontier, u, v)
+        end
+    end
+    return changed
+end
+
+function _backward_sparse_result(adjacency, ranks, simplices, vertex_births::AbstractVector{T}) where {T}
+    n = length(vertex_births)
+    stored = sum(count_ones, adjacency) - count(iszero, vertex_births)
+    colptr = Vector{Int}(undef, n + 1)
+    rows = Vector{Int}(undef, stored)
+    weights = Vector{T}(undef, stored)
+    ptr = 1
+    # Set bits enumerate each column in increasing row order. The
+    # artificial self-loop carries the original vertex birth.
+    @inbounds for v in 1:n
+        colptr[v] = ptr
+        vertex_birth = vertex_births[v]
+        for k in axes(adjacency, 1)
+            bits = adjacency[k, v]
+            while !iszero(bits)
+                u = 64 * (k - 1) + trailing_zeros(bits) + 1
+                rank = ranks[u, v]
+                if !iszero(rank) || !iszero(vertex_birth)
+                    rows[ptr] = u
+                    weights[ptr] = iszero(rank) ? vertex_birth : _backward_edge_grade(simplices[rank])
+                    ptr += 1
+                end
+                bits &= bits - UInt64(1)
+            end
+        end
+    end
+    colptr[n + 1] = ptr
+    return SparseMatrixCSC(n, n, colptr, rows, weights)
+end
+
+function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births)
+    absent = typemax(Int32)
+    max(n, length(simplices)) < absent ||
+        throw(OverflowError("backward edge collapse requires Int32 ranks and vertex IDs"))
+    ranks = fill(absent, n, n)
+    adjacency = zeros(UInt64, cld(n, 64), n)
+    @inbounds for v in 1:n
+        ranks[v, v] = 0
+        adjacency[_collapse_word(v), v] = _collapse_bit(v)
+    end
+    # Tied edges share a rank. That rank indexes a representative edge of
+    # the grade so the output keeps the original weight and its precision.
+    last_same_grade = length(simplices)
+    @inbounds for i in length(simplices):-1:1
+        u, v = _backward_edge_vertices(endpoints[i])
+        if _backward_edge_grade(simplices[i]) != _backward_edge_grade(simplices[last_same_grade])
+            last_same_grade = i
+        end
+        ranks[u, v] = ranks[v, u] = last_same_grade
+        adjacency[_collapse_word(u), v] |= _collapse_bit(u)
+        adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+    end
+    frontier = similar(adjacency)
+    common = zeros(UInt64, size(adjacency, 1))
+    future_words = similar(common)
+    active = Int32[]
+    future = Vector{Tuple{Int32,Int32}}(undef, n)
+    # Caching every arrival pays off on dense components. Sparse components
+    # read the ranks again only when their starting witness fails.
+    arrival_cache = length(simplices) >= n * cld(n, 32) ? future : nothing
+    changed = _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
+                               endpoints, verbose, arrival_cache)
+    if changed && passes > 1
+        # Every shift uses an existing grade, so later sweeps can keep the same
+        # ranks and neighborhoods. Restore the simplex order among new ties.
+        if n > typemax(UInt16) || length(endpoints) < 256
+            retained_edge(i) = @inbounds ranks[_backward_edge_vertices(endpoints[i])...] != absent
+            order = collect(eachindex(endpoints))
+            for _ in 2:passes
+                filter!(retained_edge, order)
+                sort!(order; by=i -> @inbounds begin
+                    u, v = _backward_edge_vertices(endpoints[i])
+                    (ranks[u, v], -v, -u)
+                end)
+                _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
+                                 view(endpoints, order), verbose, arrival_cache) || break
+            end
+        else
+            keys = _surviving_backward_keys(endpoints, ranks)
+            pending = UInt64[]
+            for pass in 2:passes
+                sort!(keys)
+                following = pass < passes ? pending : nothing
+                _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
+                                 keys, verbose, arrival_cache, following) || break
+                pass == passes && break
+                empty!(keys)
+                keys, pending = pending, keys
+            end
+        end
+    end
+
+    return _backward_sparse_result(adjacency, ranks, simplices, vertex_births)
+end
+
+function _collapse_components(n, endpoints)
+    sets = IntDisjointSets(n)
+    for edge in endpoints
+        u, v = _backward_edge_vertices(edge)
+        union!(sets, u, v)
+        if DataStructures.num_groups(sets) == 1
+            ids = collect(1:n)
+            return [eachindex(endpoints)], [ids], ones(Int, n), ids
+        end
+    end
+    roots = [find_root!(sets, vertex) for vertex in 1:n]
+    # Only components with an edge require a rank matrix. Vertex-only
+    # components are kept by _collapsed_adjacency with their original births.
+    part_of_root = zeros(Int, n)
+    counts = Int[]
+    for edge in endpoints
+        u, _ = _backward_edge_vertices(edge)
+        root = roots[u]
+        part = part_of_root[root]
+        if iszero(part)
+            push!(counts, 0)
+            part_of_root[root] = part = length(counts)
+        end
+        counts[part] += 1
+    end
+    # Allocate each group's sorted edge IDs once, then reuse counts as cursors.
+    index_type = length(endpoints) <= typemax(Int32) ? Int32 : Int
+    groups = [Vector{index_type}(undef, count) for count in counts]
+    fill!(counts, 0)
+    @inbounds for (i, edge) in enumerate(endpoints)
+        u, _ = _backward_edge_vertices(edge)
+        part = part_of_root[roots[u]]
+        counts[part] += 1
+        groups[part][counts[part]] = i
+    end
+    vertices = [Int[] for _ in groups]
+    parts = zeros(Int, n)
+    local_ids = zeros(Int, n)
+    for v in 1:n
+        part = part_of_root[roots[v]]
+        parts[v] = part
+        iszero(part) && continue
+        ids = vertices[part]
+        push!(ids, v)
+        local_ids[v] = length(ids)
+    end
+    return groups, vertices, parts, local_ids
+end
+
+function _join_backward_components(vertex_births::AbstractVector{T}, vertices, parts, local_ids,
+                                   blocks) where {T}
+    n = length(vertex_births)
+    stored = sum(nnz, blocks; init=0)
+    @inbounds for v in 1:n
+        stored += iszero(parts[v]) && !iszero(vertex_births[v])
+    end
+    colptr = Vector{Int}(undef, n + 1)
+    rows = Vector{Int}(undef, stored)
+    weights = Vector{T}(undef, stored)
+    ptr = 1
+    @inbounds for v in 1:n
+        colptr[v] = ptr
+        part = parts[v]
+        if iszero(part)
+            value = vertex_births[v]
+            iszero(value) && continue
+            rows[ptr] = v
+            weights[ptr] = value
+            ptr += 1
+        else
+            block = blocks[part]
+            ids = vertices[part]
+            # Local IDs increase with global IDs, so these rows stay sorted.
+            for j in nzrange(block, local_ids[v])
+                rows[ptr] = ids[rowvals(block)[j]]
+                weights[ptr] = nonzeros(block)[j]
+                ptr += 1
+            end
+        end
+    end
+    colptr[n + 1] = ptr
+    return SparseMatrixCSC(n, n, colptr, rows, weights)
+end
+
+function _backward_core_graph(filtration::Rips{I,T}, simplices, endpoints, verbose, passes) where {I,T}
+    n = nv(filtration)
+    groups, vertices, parts, local_ids = _collapse_components(n, endpoints)
+    vertex_births = births(filtration)
+    if length(groups) == 1 && length(only(vertices)) == n
+        return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births)
+    end
+
+    function collapse_part(part)
+        edge_ids = groups[part]
+        ids = vertices[part]
+        selected = view(endpoints, edge_ids)
+        local_edges = if length(ids) <= typemax(UInt16) && length(edge_ids) >= 256
+            map(selected) do edge
+                u, v = _backward_edge_vertices(edge)
+                _pack_backward_endpoints(local_ids[u], local_ids[v])
+            end
+        else
+            map(selected) do edge
+                u, v = _backward_edge_vertices(edge)
+                (local_ids[u], local_ids[v])
+            end
+        end
+        return _backward_component(length(ids), view(simplices, edge_ids), local_edges, verbose,
+                                   passes, view(vertex_births, ids))
+    end
+    results = Vector{SparseMatrixCSC{T,Int}}(undef, length(groups))
+    if !verbose && Threads.nthreads() > 1 && length(groups) > 1 && length(endpoints) >= 10_000
+        Threads.@threads for part in eachindex(groups)
+            results[part] = collapse_part(part)
+        end
+    else
+        for part in eachindex(groups)
+            results[part] = collapse_part(part)
+        end
+    end
+    return _join_backward_components(vertex_births, vertices, parts, local_ids, results)
+end
+
 """
     EdgeCollapsedRips{I, T} <: AbstractRipsFiltration{I, T}
 
@@ -312,11 +863,18 @@ count, and `:sparse` and `:packed` select a backend explicitly. Automatic select
 uses packed neighborhoods for 32–4096 vertices with at least four edges per
 vertex (mean degree at least eight).
 
+The `:backward` backend shifts and trims edges in descending filtration order.
+It uses a dense Int32 rank matrix per connected component, and can process
+components in parallel. It can retain different edges at tied grades.
+Use `passes` to repeat a collapse until the specified limit or until the
+adjacency stops changing. The backward backend reuses its ranks and
+neighborhoods between passes.
+
 See the reference below for a description of the algorithm.
 
 # Constructors
 
-* `EdgeCollapsedRips(::Rips; verbose=false, threshold=nothing, backend=:auto)`:
+* `EdgeCollapsedRips(::Rips; verbose=false, threshold=nothing, backend=:auto, passes=1)`:
   Collapse a given filtration, retaining its threshold by default. Setting `verbose` shows
   a progress bar.
 
@@ -365,22 +923,50 @@ julia> ripserer(collapsed; dim_max=4)
 
 Boissonnat, J. D., & Pritam, S. (2019). [Edge Collapse and Persistence of Flag
 Complexes](https://hal.inria.fr/hal-02395227/).
+Glisse, M., & Pritam, S. (2022). [Swap, Shift and Trim to Edge Collapse a
+Filtration](https://arxiv.org/abs/2203.07022).
 """
 struct EdgeCollapsedRips{I,T} <: AbstractRipsFiltration{I,T}
     adj::SparseMatrixCSC{T,Int}
     threshold::T
 end
 
-function EdgeCollapsedRips(rips::Rips{I,T}; verbose=false, threshold=nothing, backend=:auto) where {I,T}
-    adj = _core_graph(rips; verbose, backend)
+function EdgeCollapsedRips(
+    rips::Rips{I,T}; verbose=false, threshold=nothing, backend=:auto, passes::Integer=1
+) where {I,T}
+    passes >= 1 || throw(ArgumentError("collapse passes must be positive"))
+    adj = _core_graph(rips; verbose, backend, passes)
+    if backend !== :backward
+        for _ in 2:passes
+            current = Rips{I,T,typeof(adj)}(adj, rips.threshold)
+            next = _core_graph(current; verbose, backend)
+            next == adj && break
+            adj = next
+        end
+    end
     isnothing(threshold) && (threshold = rips.threshold)
     return EdgeCollapsedRips{I,T}(adj, T(threshold))
 end
 function EdgeCollapsedRips(rips::EdgeCollapsedRips{I}; verbose=false, threshold=rips.threshold) where {I}
     return EdgeCollapsedRips{I}(rips; threshold=threshold)
 end
-function EdgeCollapsedRips{I}(dist_or_points; verbose=false, backend=:auto, kwargs...) where {I}
-    return EdgeCollapsedRips(Rips{I}(dist_or_points; kwargs...); verbose, backend)
+function EdgeCollapsedRips{I}(
+    distances::Matrix{T}; verbose=false, backend=:auto, passes::Integer=1,
+    threshold=nothing, sparse=false,
+) where {I,T}
+    rips = if sparse
+        Rips{I}(distances; threshold, sparse)
+    else
+        cutoff = _checked_rips_threshold(distances, threshold)
+        # Collapse reads this matrix and returns a newly built sparse graph.
+        Rips{I,T,typeof(distances)}(distances, cutoff)
+    end
+    return EdgeCollapsedRips(rips; verbose, backend, passes)
+end
+function EdgeCollapsedRips{I}(
+    dist_or_points; verbose=false, backend=:auto, passes::Integer=1, kwargs...
+) where {I}
+    return EdgeCollapsedRips(Rips{I}(dist_or_points; kwargs...); verbose, backend, passes)
 end
 function EdgeCollapsedRips{I}(
     rips::EdgeCollapsedRips{<:Any,T}; threshold=rips.threshold

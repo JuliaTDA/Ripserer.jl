@@ -107,6 +107,19 @@ end
         [(0, Inf)]
     @test _signature(ripserer(Cubical, hollow; alg=:cubical_union_find, reps=true)) ==
         _signature(ripserer(Cubical, hollow; reps=true))
+
+    tunnel = zeros(Float64, 5, 4, 3)
+    tunnel[3, 2, :] .= 2
+    for dim_max in (1, 2), threshold in (0.0, 2.0)
+        f = Cubical(tunnel; threshold)
+        actual = ripserer(f; alg=:cubical_union_find, dim_max)
+        expected = ripserer(f; dim_max)
+        @test _signature(actual) == _signature(expected)
+        @test only(_signature(actual)[2]) == (0, threshold == 0 ? Inf : 2)
+        @test isempty(ripserer(f; alg=:cubical_union_find, dim_max, cutoff=Inf)[2])
+    end
+    @test _signature(ripserer(Cubical, tunnel; alg=:cubical_union_find, implicit=false)) ==
+        _signature(ripserer(Cubical, tunnel; implicit=false))
 end
 
 @testset "Automatic radius graph selection" begin
@@ -153,6 +166,762 @@ function _simplex_signature(diagram)
     end
 end
 
+@testset "Streamed cubical grade maps" begin
+    rng = MersenneTwister(62561)
+    for shape in ((1, 1), (7, 5), (1, 4, 7), (4, 1, 3), (5, 7, 9))
+        for levels in (Int16[-4, 3, 1, 9], Float32[-0.0, 0.0, 3, -7, Inf, -Inf, NaN],
+                       Float64[-0.0, 0.0, 3, -7, Inf, -Inf, NaN])
+            image = rand(rng, levels, shape...)
+            @test isequal(PH._cubemap(image), PH._cubemap_separable(image))
+        end
+    end
+end
+
+@testset "Cubical lower-star sweeps in 2D" begin
+    rng = MersenneTwister(3322)
+    images = [
+        [0 0 0; 0 2 0; 0 0 0],
+        [2 0; 0 2],
+        rand(rng, -2:3, 2, 7),
+        rand(rng, -2:3, 7, 2),
+        rand(rng, -2:3, 3, 7),
+        rand(rng, -3:3, 8, 4),
+        rand(rng, Float32, 7, 6),
+        rand(rng, 0:255, 10, 9) ./ 255,
+        [0.0 -0.0 0.001; 0.0 2.001 0.0; -0.0 0.0 0.0],
+    ]
+    for image in images, threshold in (minimum(image), maximum(image)), cutoff in (0, 0.15)
+        f = Cubical(image; threshold)
+        dim_max = length(image) < 8 ? 1 : 2
+        result = ripserer(f; alg=:cubical_union_find, dim_max, cutoff)
+        @test _signature(result) == _signature(ripserer(f; dim_max, cutoff))
+        for bar in Iterators.flatten(result)
+            bs = birth_simplex(bar)
+            ds = death_simplex(bar)
+            @test birth(bs) == birth(bar) == birth(simplex(f, Val(dim(bs)), vertices(bs)))
+            if ds === nothing
+                @test isinf(death(bar))
+            else
+                @test birth(ds) == death(bar) == birth(simplex(f, Val(dim(ds)), vertices(ds)))
+            end
+        end
+    end
+    palette = reshape(Float32.(0:255) ./ 255, 16, 16)
+    keys = PH._cubical_packed_keys(Cubical(palette))
+    @test PH._cubical_grade_key.(Ref(keys), vec(palette)) == UInt32.(0:255)
+    palette[35] = nextfloat(palette[35])
+    @test isnothing(PH._cubical_packed_keys(Cubical(palette)))
+end
+
+@testset "Packed floating-point cubical event order" begin
+    rng = MersenneTwister(65301)
+    signed = randn(rng, 6000)
+    signed[1:2] .= (0.0, -0.0)
+    for data in (signed, randn(rng, Float32, 6000),
+                 round.(randn(rng, 6000); digits=2), 1 .+ 1e-13 .* randn(rng, 6000))
+        events = collect(Int32, eachindex(data))
+        expected = sort(events; by=i -> (iszero(data[i]) ? zero(eltype(data)) : data[i], i))
+        @test PH._sort_cubical_lower_stars!(events, data, nothing) == expected
+        for reverse_grade in (false, true), reverse_id in (false, true)
+            grade(i) = iszero(data[i]) ? zero(eltype(data)) : data[i]
+            expected = sort(events; by=i -> (reverse_grade ? -grade(i) : grade(i),
+                reverse_id ? -i : i))
+            order = PH._sort_cubical_float_indices!(copy(events), data, Val(reverse_grade),
+                Val(reverse_id))
+            @test order == expected
+        end
+    end
+end
+
+@testset "Packed cubical pivot keys" begin
+    values = reshape([mod(i * i + 13i, 256) for i in 1:210], 7, 6, 5)
+    for data in (UInt8.(values), Float64.(values)), threshold in (160, 255)
+        f = Cubical(data; threshold)
+        primal = falses(size(f.cubemap))
+        dual = falses(size(f.cubemap))
+        PH._cubical_h0(f, 0, primal)
+        PH._cubical_dual(f, 0, dual)
+        expected = PH._cubical_middle(f, 0, false, primal, dual, nothing, Int)
+        actual = ripserer(f; alg=:cubical_union_find, dim_max=2)
+        @test _simplex_signature(actual[2]) == _simplex_signature(expected)
+        @test _signature(actual) == _signature(ripserer(f; dim_max=2))
+    end
+end
+
+@testset "Cubical pivot tree and projected apparent pairs" begin
+    rng = MersenneTwister(3248)
+    for shape in ((1, 5, 6), (4, 7, 5), (21, 20, 20)), data in (
+        rand(rng, -7:-3, shape...), rand(rng, 0:4, shape...), rand(rng, shape...) .- 0.5
+    )
+        for threshold in (minimum(data) - 1, zero(eltype(data)), maximum(data))
+            f = Cubical(data; threshold)
+            primal = falses(size(f.cubemap))
+            dual = falses(size(f.cubemap))
+            PH._cubical_h0(f, 0, primal)
+            PH._cubical_dual(f, 0, dual)
+            heap = PH._cubical_middle(f, 0, false, primal, dual, nothing, Int)
+            keys = PH._cubical_packed_keys(f)
+            tree = PH._cubical_middle_tree(f, 0, false, primal, dual, keys)
+            @test _simplex_signature(tree) == _simplex_signature(heap)
+            actual = ripserer(f; alg=:cubical_union_find, dim_max=2)
+            @test _simplex_signature(actual[2]) == _simplex_signature(heap)
+            @test _signature(actual) == _signature(ripserer(f; dim_max=2))
+        end
+    end
+end
+
+@testset "Compact cubical reduction tails" begin
+    tree = PH._CubicalPivotTree(4200)
+    reduced = Int32[]
+    starts = [1]
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) == PH._CUBICAL_PIVOT_TREE_LIMIT
+    PH._flip_cubical_row!(tree, 4097)
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) == PH._CUBICAL_PIVOT_TREE_LIMIT + 4097
+    @test isempty(reduced) && starts == [1]
+    for row in (65, 66, 4097)
+        PH._flip_cubical_row!(tree, row)
+    end
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) == 1
+    @test reduced == [65, 66, 4097] && starts == [1, 4]
+    @test PH._first_cubical_row(tree, 1) == 0
+end
+
+@testset "Packed cubical tail masks" begin
+    tree = PH._CubicalPivotTree(4200)
+    reduced = UInt32[]
+    starts = [1]
+    PH._flip_cubical_row!(tree, 4097)
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) == PH._CUBICAL_PIVOT_TREE_LIMIT + 4097
+    @test isempty(reduced) && starts == [1]
+    rows = (9, 16, 64, 65, 66, 4097)
+    for row in rows
+        PH._flip_cubical_row!(tree, row)
+    end
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) == 1
+    @test length(reduced) == 4 && starts == [1, 5]
+    @test PH._first_cubical_row(tree, 1) == 0
+    for code in reduced
+        PH._apply_cubical_tail_entry!(tree, code)
+    end
+    for row in rows
+        @test PH._first_cubical_row(tree, 1) == row
+        PH._flip_cubical_row!(tree, row)
+    end
+    @test PH._first_cubical_row(tree, 1) == 0
+end
+
+@testset "Wide cubical pivot summaries and tail tags" begin
+    limit = PH._CUBICAL_PIVOT_TREE_LIMIT
+    rows = (17, limit - 1, limit + 1, limit + 65)
+    tree = PH._CubicalPivotTree(last(rows))
+    for row in reverse(rows)
+        PH._flip_cubical_row!(tree, row)
+    end
+    current = 1
+    for row in rows
+        @test PH._first_cubical_row(tree, current) == row
+        PH._flip_cubical_row!(tree, row)
+        current = row
+    end
+    @test PH._first_cubical_row(tree, current) == 0
+
+    PH._flip_cubical_row!(tree, last(rows))
+    starts, reduced = [1], Int32[]
+    @test PH._store_cubical_tail!(reduced, starts, tree, 1) ==
+        PH._CUBICAL_WIDE_PIVOT_TREE_LIMIT + last(rows)
+    @test isempty(reduced) && starts == [1]
+    @test PH._first_cubical_row(tree, 1) == 0
+end
+
+@testset "Shared cubical rank and link words" begin
+    words = UInt32[0]
+    grades = PH._CubicalGradeWords(words)
+    links = PH._CubicalLinkWords(words)
+    grades[1] = UInt32(1) << 25
+    links[1] = UInt8(0x3f)
+    @test grades[1] == UInt32(1) << 25
+    @test links[1] == UInt8(0x3f)
+    grades[1] = PH._CUBICAL_GRADE_MASK
+    @test grades[1] == PH._CUBICAL_GRADE_MASK
+    @test links[1] == UInt8(0x3f)
+    links[1] = UInt8(0)
+    @test grades[1] == PH._CUBICAL_GRADE_MASK
+    @test iszero(links[1])
+end
+
+@testset "Cubical pivot tree capacity follows the square ranks" begin
+    @test PH._cubical_square_ranks_fit((144, 144, 144), 287^3)
+    @test PH._cubical_square_ranks_fit((192, 192, 192), 383^3)
+    @test PH._cubical_square_ranks_fit((208, 208, 208), 415^3)
+    @test !PH._cubical_square_ranks_fit((1, 1, 1), Int64(typemax(Int32)) + 1)
+end
+
+@testset "Packed cubical forests" begin
+    rng = MersenneTwister(995)
+    for shape in ((92, 91), (21, 21, 21), (24, 3, 117)), threshold in (-3, 7)
+        f = Cubical(rand(rng, -7:7, shape...); threshold)
+        primal = falses(size(f.cubemap))
+        generic_primal = copy(primal)
+        packed_h0 = PH._cubical_h0(f, 0, primal)
+        generic_h0 = PH._cubical_h0(f, 0, generic_primal, nothing)
+        @test primal == generic_primal
+        @test _simplex_signature(packed_h0) == _simplex_signature(generic_h0)
+
+        dual = falses(size(f.cubemap))
+        generic_dual = copy(dual)
+        cleared = length(shape) == 2 ? primal : nothing
+        packed_top = PH._cubical_dual(f, 0, dual, cleared)
+        generic_top = PH._cubical_dual(f, 0, generic_dual, cleared, shape .- 1, nothing)
+        @test dual == generic_dual
+        @test _simplex_signature(packed_top) == _simplex_signature(generic_top)
+        if length(shape) == 3
+            parallel_primal = falses(size(f.cubemap))
+            parallel_dual = falses(size(f.cubemap))
+            h0, h2 = PH._cubical_forests!(f, 0, 0, parallel_primal, parallel_dual, true)
+            @test parallel_primal == primal
+            @test parallel_dual == dual
+            @test _simplex_signature(h0) == _simplex_signature(packed_h0)
+            @test _simplex_signature(h2) == _simplex_signature(packed_top)
+        end
+    end
+end
+
+@testset "Wide byte keys for 3D cubical forests and reduction" begin
+    data = rand(MersenneTwister(95812), UInt8, 23, 19, 21)
+    for threshold in (UInt8(134), typemax(UInt8))
+        f = Cubical(data; threshold)
+        narrow = PH._cubical_packed_keys(f)
+        wide = PH._cubical_packed_keys(f, 1 << 24)
+        @test PH._cubical_key_type(narrow) === UInt32
+        @test PH._cubical_key_type(wide) === UInt64
+        primal = falses(size(f.cubemap))
+        dual = falses(size(f.cubemap))
+        wide_primal = copy(primal)
+        wide_dual = copy(dual)
+        h0, h2 = PH._cubical_forests!(f, 0, 0, primal, dual, false, narrow)
+        wide_h0, wide_h2 = PH._cubical_forests!(f, 0, 0, wide_primal, wide_dual, false, wide)
+        @test wide_primal == primal
+        @test wide_dual == dual
+        @test _simplex_signature(wide_h0) == _simplex_signature(h0)
+        @test _simplex_signature(wide_h2) == _simplex_signature(h2)
+        wide_tree = PH._cubical_middle_tree(f, 0, false, wide_primal, wide_dual, wide)
+        wide_heap = PH._cubical_middle(f, 0, false, wide_primal, wide_dual, wide, UInt64)
+        heap = PH._cubical_middle(f, 0, false, primal, dual, nothing, Int)
+        @test _simplex_signature(wide_tree) == _simplex_signature(heap)
+        @test _simplex_signature(wide_heap) == _simplex_signature(heap)
+    end
+end
+
+@testset "Packed primal edges with a singleton cubical axis" begin
+    rng = MersenneTwister(16109)
+    for shape in ((1, 3, 17), (11, 1, 3), (9, 22, 1))
+        data = rand(rng, UInt8(0):UInt8(7), shape...)
+        f = Cubical(data; threshold=UInt8(4))
+        forest = falses(size(f.cubemap))
+        expected_forest = copy(forest)
+        keys = PH._cubical_packed_keys(f)
+        actual = PH._cubical_h0_linear(f, 0.5, forest, keys)
+        expected = PH._cubical_h0(f, 0.5, expected_forest, nothing)
+        @test forest == expected_forest
+        @test _simplex_signature(actual) == _simplex_signature(expected)
+    end
+end
+
+@testset "Linear cubical forests with floating-point grades" begin
+    rng = MersenneTwister(84916)
+    shape = (20, 21, 20)
+    for data in (rand(rng, Float32, shape...),
+                 rand(rng, [-2.5, -0.0, 0.0, 0.5, 1024.0], shape...))
+        f = Cubical(data; threshold=0.25)
+        primal = falses(size(f.cubemap))
+        dual = copy(primal)
+        expected_primal = copy(primal)
+        expected_dual = copy(dual)
+        h0, h2 = PH._cubical_forests!(f, 0, 0, primal, dual, true)
+        expected_h0 = PH._cubical_h0(f, 0, expected_primal, nothing)
+        expected_h2 = PH._cubical_dual(f, 0, expected_dual, nothing, shape .- 1, nothing)
+        @test primal == expected_primal
+        @test dual == expected_dual
+        @test _simplex_signature(h0) == _simplex_signature(expected_h0)
+        @test _simplex_signature(h2) == _simplex_signature(expected_h2)
+    end
+end
+
+@testset "Shared ordered squares across cubemap lines" begin
+    rng = MersenneTwister(4651)
+    for vertex_shape in ((2, 3, 2), (33, 9, 5), (65, 4, 3)), limit in (UInt32(17), UInt32(47))
+        ranked = rand(rng, UInt32(1):UInt32(47), vertex_shape...)
+        saved = copy(ranked)
+        f = Cubical(ranked; threshold=limit)
+        grades = vec(f.cubemap)
+        cells = CartesianIndices(f.cubemap)
+        dual = falses(size(f.cubemap))
+        for i in eachindex(grades)
+            if count(iseven, Tuple(cells[i])) == 2 && limit < 47
+                dual[i] = rand(rng, Bool)
+            end
+        end
+        expected = Int32[i for i in eachindex(grades)
+            if count(iseven, Tuple(cells[i])) == 2 && grades[i] <= limit && !dual[i]]
+        sort!(expected; by=i -> (grades[i], -i))
+        capacity = length(ranked) + prod(vertex_shape .- 1)
+        # The real top forest clears a square for each cube. Limit this
+        # synthetic mask to the same number of remaining rows.
+        for i in splice!(expected, (min(capacity, length(expected)) + 1):length(expected))
+            dual[i] = true
+        end
+        keys = PH._CubicalRankKeys{true}(47, Vector{Int32}(undef, 47))
+        rows = PH._cubical_ordered_squares(f, dual, grades, keys, nothing, Val(true))
+        @test rows isa PH._CubicalSquareList
+        @test [rows[i] for i in 1:length(rows)] == expected
+        seen = Int32[]
+        PH._foreach_ordered_cubical_row(rows) do position, id
+            @test position == length(rows) - length(seen)
+            push!(seen, id)
+        end
+        @test seen == reverse(expected)
+        @test ranked == saved
+    end
+end
+
+@testset "Compact cubical square ranks" begin
+    for shape in ((1, 3, 13), (2, 7, 4), (6, 4, 3)), T in (Int16, Float64)
+        data = reshape(T.(mod.(1:prod(shape), 9) .- 4), shape)
+        f = Cubical(data; threshold=T(2))
+        dual = falses(size(f.cubemap))
+        grades = vec(f.cubemap)
+        keys = PH._cubical_packed_keys(f)
+        expected = [id for (id, cell) in enumerate(CartesianIndices(f.cubemap))
+            if count(iseven, Tuple(cell)) == 2 && grades[id] <= 2]
+        sort!(expected; by=id -> (grades[id], -id))
+        for encoding in (nothing, keys)
+            rows, ranks = PH._cubical_ranked_rows(f, dual, grades, encoding)
+            @test rows == expected
+            @test length(ranks) == cld(length(grades), 2)
+            @test [ranks[PH._cubical_square_slot(id)] for id in rows] == 1:length(rows)
+        end
+    end
+end
+
+@testset "Exact cubical vertex ranks across grade buckets" begin
+    for T in (Float32, Float64)
+        # Distinguish neighboring grades and ties on both sides of zero.
+        grades = collect(range(T(-31), T(31); length=64))
+        append!(grades, [prevfloat(T(1)), one(T), nextfloat(T(1)), one(T)])
+        tiny = nextfloat(zero(T))
+        for values in (grades, [T(-floatmax(T)), grades..., floatmax(T)],
+                       T[zero(T), tiny, 2tiny, tiny],
+                       T[fill(T(0.5), 63)..., T(10)],
+                       fill(T(0.5), 64))
+            data = reshape(values, 1, 1, length(values))
+            ranks, levels = PH._rank_cubical_volume(data)
+            @test levels == sort!(unique(values))
+            @test levels[vec(ranks)] == values
+        end
+    end
+end
+
+@testset "Cubical packed column order across bitset words" begin
+    rng = MersenneTwister(7821)
+    for shape in ((1, 5, 7), (32, 11, 9), (33, 11, 9), (65, 5, 6)), threshold in (-1, 7)
+        f = Cubical(rand(rng, Int16(-6):Int16(7), shape...); threshold)
+        primal = falses(size(f.cubemap))
+        dual = falses(size(f.cubemap))
+        PH._cubical_h0(f, 0, primal)
+        PH._cubical_dual(f, 0, dual)
+        keys = PH._cubical_packed_keys(f)
+        grades = vec(f.cubemap)
+        columns, links, offsets = PH._cubical_middle_columns(f, primal, dual)
+        PH._sort_cubical_middle_columns!(columns, grades, keys)
+        @test PH._cubical_sorted_columns(f, primal, dual, grades, keys) == (columns, links, offsets)
+        tree = PH._cubical_middle_tree(f, 0, false, primal, dual, keys)
+        heap = PH._cubical_middle(f, 0, false, primal, dual, nothing, Int)
+        @test _simplex_signature(tree) == _simplex_signature(heap)
+    end
+end
+
+@testset "Lossless byte cubemaps for floating point volumes" begin
+    rng = MersenneTwister(93914)
+    for T in (Float32, Float64)
+        data = T.(rand(rng, -5:7, 21, 21, 21))
+        limit = prevfloat(T(2))
+        options = (; alg=:cubical_union_find, dim_max=2, cutoff=1.25)
+        baseline = Cubical(data; threshold=limit)
+        expected = ripserer(baseline; options...)
+        actual = ripserer(Cubical, data; threshold=limit, options...)
+        f = actual[1].filtration
+        @test typeof(f) === typeof(baseline)
+        @test f.data === data
+        @test getfield(f, :cubemap) isa PH._CubicalByteMap
+        @test !getfield(f, :cubemap).expanded[]
+        @test size(getfield(f, :cubemap).values) == size(data)
+        @test _signature(actual) == _signature(expected)
+        for d in eachindex(expected)
+            @test _simplex_signature(actual[d]) == _simplex_signature(expected[d])
+            @test actual[d].filtration === f
+            @test actual[d].threshold === expected[d].threshold
+            @test all(b -> birth_simplex(b) isa Cube{d - 1,T,3}, actual[d])
+        end
+
+        # Expansion is based on the filtration snapshot, even when the input
+        # array is edited after computing persistence.
+        data[1] = T(255)
+        maps = fetch.([Threads.@spawn f.cubemap for _ in 1:4])
+        @test getfield(f, :cubemap).expanded[]
+        @test all(m -> m === first(maps), maps)
+        @test first(maps) isa Array{T,3}
+        @test isequal(first(maps), baseline.cubemap)
+    end
+
+    data = ones(Float64, 21, 21, 21)
+    for value in (-0.0, 0.5, 256.0)
+        data[1] = value
+        data[2] = 0.0
+        result = ripserer(Cubical, data; alg=:cubical_union_find, dim_max=0)
+        @test getfield(result[1].filtration, :cubemap) isa Array{Float64,3}
+    end
+end
+
+@testset "Direct cubical byte intervals with offsets and cutoffs" begin
+    rng = MersenneTwister(27462)
+    for T in (Float32, Float64)
+        large = T === Float32 ? T(2)^24 : T(2)^52
+        for (shape, offset) in (((21, 23, 19), T(-128)),
+                                ((21, 23, 19), large - T(256)),
+                                ((33, 263, 1), -large))
+            data = T.(rand(rng, 0:255, shape...)) .+ offset
+            for (dim_max, limit, cutoff) in ((0, prevfloat(offset + T(128)), 3.5),
+                                             (1, offset + T(49), 1.25),
+                                             (2, offset + T(129), 2.75),
+                                             (4, T(Inf), 0.0))
+                options = (; alg=:cubical_union_find, dim_max, cutoff)
+                expected = ripserer(Cubical(data; threshold=limit); options...)
+                actual = ripserer(Cubical, data; threshold=limit, options...)
+                f = actual[1].filtration
+                @test getfield(f, :cubemap) isa PH._CubicalByteMap
+                @test length(actual) == dim_max + 1
+                for (d, diagram) in enumerate(actual)
+                    @test diagram.filtration === f && diagram.threshold === Float64(limit)
+                    @test isequal(_simplex_signature(diagram), _simplex_signature(expected[d]))
+                    @test all(diagram) do b
+                        bs, ds = birth_simplex(b), death_simplex(b)
+                        bs isa Cube{d - 1,T,3} && birth(bs) == birth(b) &&
+                            (isnothing(ds) || (ds isa Cube{d,T,3} && birth(ds) == death(b)))
+                    end
+                end
+            end
+        end
+    end
+end
+
+@testset "Counted cubical forest candidates with tied ranks" begin
+    rng = MersenneTwister(37422)
+    ranks = rand(rng, UInt32(1):UInt32(48), 23, 19, 21)
+    levels = [(i - 1)^2 / 7 - 31 for i in 1:48]
+    encoding = PH._CubicalRankKeys(length(levels))
+    for limit in (UInt32(17), UInt32(48))
+        f = Cubical(ranks; threshold=limit)
+        original = Cubical(levels[ranks]; threshold=levels[limit])
+        primal = falses(size(f.cubemap))
+        dual = copy(primal)
+        expected_primal, expected_dual = copy(primal), copy(dual)
+        h0, h2 = PH._cubical_forests!(f, 0.125, 0.125, primal, dual, true, encoding, levels)
+        reference_h0 = PH._cubical_h0(original, 0.125, expected_primal, nothing)
+        reference_h2 = PH._cubical_dual(original, 0.125, expected_dual, nothing, size(ranks) .- 1, nothing)
+        @test primal == expected_primal
+        @test dual == expected_dual
+        @test _simplex_signature(h0) == _simplex_signature(reference_h0)
+        @test _simplex_signature(h2) == _simplex_signature(reference_h2)
+    end
+end
+
+@testset "Reuse ranked cubemap storage for H₁" begin
+    rng = MersenneTwister(48132)
+    for (T, shape) in ((Float32, (13, 11, 9)), (Float64, (9, 12, 14)))
+        data = T.(rand(rng, -23:47, shape...)) ./ T(7)
+        ranks, levels = PH._rank_cubical_volume(data)
+        saved = copy(ranks)
+        for limit in (UInt32(0), UInt32(39), UInt32(length(levels)))
+            cutoff = 0.125
+            grade = iszero(limit) ? T(-Inf) : levels[limit]
+            f = Cubical(ranks; threshold=limit)
+            output = Cubical(data; threshold=grade)
+            primal = falses(size(f.cubemap))
+            dual = copy(primal)
+            reference_keys = PH._CubicalRankKeys(length(levels))
+            PH._cubical_forests!(f, cutoff, cutoff, primal, dual, false, reference_keys, levels)
+            expected = PH._cubical_middle_tree(
+                f, cutoff, false, primal, dual, reference_keys, levels, output
+            )
+
+            keys = PH._CubicalRankKeys{true}(length(levels), Vector{Int32}(undef, length(levels)))
+            packed = Cubical(ranks; threshold=limit)
+            actual = PH._cubical_middle_tree(packed, cutoff, false, primal, dual, keys, levels, output)
+            @test isequal(_simplex_signature(actual), _simplex_signature(expected))
+            @test actual.filtration === output
+
+            # A parallel reduction keeps links separate while assembling the rows.
+            f = Cubical(ranks; threshold=limit)
+            grades = vec(f.cubemap)
+            rows, row_ranks = PH._cubical_tree_rows(f, dual, grades, keys)
+            plan = PH._cubical_sorted_columns(f, primal, dual, grades, keys)
+            separate_links = PH._reduce_cubical_middle_tree(
+                f, cutoff, false, primal, dual, keys, levels, output,
+                grades, plan, rows, row_ranks, size(f.cubemap, 1)
+            )
+            @test isequal(_simplex_signature(separate_links), _simplex_signature(expected))
+            @test ranks == saved
+        end
+    end
+end
+
+@testset "Exact cubical grade ranks" begin
+    rng = MersenneTwister(163141)
+    for T in (Float32, Float64)
+        data = rand(rng, T, 64, 64, 128) .- T(0.5)
+        data[1, 1, 1] = zero(T)
+        for position in ((2, 1, 1), (1, 2, 1), (1, 1, 2))
+            data[position...] = T(0.375)
+        end
+        limit = T === Float32 ? -zero(T) : prevfloat(T(0.25))
+        options = (; alg=:cubical_union_find, dim_max=2, cutoff=0.03125)
+        baseline = Cubical(data; threshold=limit)
+        expected = ripserer(baseline; options...)
+        actual = ripserer(Cubical, data; threshold=limit, options...)
+        f = actual[1].filtration
+        storage = getfield(f, :cubemap)
+        @test storage isa PH._CubicalRankMap
+        @test typeof(f) === typeof(baseline) && f.data === data
+        @test !storage.expanded[]
+        @test size(storage.values) == size(data)
+        for d in eachindex(expected)
+            @test isequal(_simplex_signature(actual[d]), _simplex_signature(expected[d]))
+            @test actual[d].filtration === f
+            @test actual[d].threshold === expected[d].threshold
+            @test all(b -> birth_simplex(b) isa Cube{d - 1,T,3}, actual[d])
+        end
+
+        data[1] = -zero(T)
+        config, kwargs = PH._unpack_kwargs(; options..., threshold=limit)
+        @test PH._try_ranked_cubical(data, config, kwargs) === nothing
+        maps = fetch.([Threads.@spawn f.cubemap for _ in 1:4])
+        @test storage.expanded[] && isempty(storage.levels)
+        @test all(m -> m === first(maps), maps)
+        @test isequal(first(maps), baseline.cubemap)
+    end
+end
+
+@testset "Backward edge collapse and components" begin
+    # Interleave components so local simplex indices differ from global ones.
+    D = fill(8, 11, 11)
+    for i in axes(D, 1)
+        D[i, i] = i == 11 ? 6 : i % 2 - 1
+    end
+    for vertices in ((1, 3, 5, 7), (2, 4, 6, 8))
+        a, b, c, d = vertices
+        for (u, v) in ((a, b), (b, c), (c, d), (d, a))
+            D[u, v] = D[v, u] = 1
+        end
+        D[a, c] = D[c, a] = 3
+        D[b, d] = D[d, b] = 4
+    end
+    for threshold in (-2, 1, 3, 5), input in (D, sparse(D)), passes in (1, 3)
+        f = Rips{Int32}(input; threshold)
+        collapsed = EdgeCollapsedRips(f; backend=:backward, passes)
+        @test PH.births(collapsed) == PH.births(f)
+        for modulus in (2, 3)
+            @test _signature(ripserer(collapsed; dim_max=2, modulus)) ==
+                _signature(ripserer(f; dim_max=2, modulus))
+        end
+        if threshold >= 1
+            reps = 0:1
+            serial = ripserer(collapsed; dim_max=2, reps)
+            parallel = PH._component_cohomology(collapsed, 0, Mod{2}, 2, reps)
+            @test !isnothing(parallel)
+            for d in eachindex(serial)
+                @test sort(_simplex_signature(parallel[d])) ==
+                    sort(_simplex_signature(serial[d]))
+                if d <= 2
+                    by_birth = Dict(index(birth_simplex(bar)) => representative(bar)
+                                    for bar in serial[d])
+                    for bar in parallel[d]
+                        @test representative(bar) == by_birth[index(birth_simplex(bar))]
+                    end
+                end
+            end
+        end
+    end
+    @test_throws ArgumentError EdgeCollapsedRips(D; backend=:backward, passes=0)
+end
+
+@testset "Iterated backward collapse preserves tied edge order" begin
+    for (T, n, threshold) in ((Int, 24, 4), (Float32, 144, 5.0f0))
+        grades = rand(MersenneTwister(305), -2:5, n, n)
+        D = fill(T(10), n, n)
+        for u in 1:n
+            D[u, u] = -3
+            for v in (u + 2):2:n
+                grade = grades[u, v]
+                D[u, v] = D[v, u] = iszero(grade) ? 1 : grade
+            end
+        end
+        f = Rips{Int32}(D; threshold)
+        if T === Float32
+            edges = PH.edges(f)
+            @test length(edges) >= 4096
+            signature(s) = (birth(s), index(s))
+            @test signature.(PH._sort_backward_edges!(copy(edges))) ==
+                signature.(sort!(edges))
+        end
+        reference = EdgeCollapsedRips(f; backend=:backward)
+        for passes in 2:5
+            previous = Rips{Int32,T,typeof(reference.adj)}(reference.adj, threshold)
+            reference = EdgeCollapsedRips(previous; backend=:backward)
+            collapsed = EdgeCollapsedRips(f; backend=:backward, passes)
+            @test collapsed.adj == reference.adj
+            if n == 24 && passes <= 3
+                @test collapsed.adj != previous.adj
+            end
+        end
+    end
+end
+
+@testset "Backward collapse updates the current grade within ties" begin
+    D = [0 1 4 3
+         1 0 4 3
+         4 4 0 2
+         3 3 2 0]
+    expected = sparse([0 1 0 0
+                       1 0 0 3
+                       0 0 0 2
+                       0 3 2 0])
+    for input in (D, sparse(D))
+        f = Rips(input; threshold=4)
+        collapsed = EdgeCollapsedRips(f; backend=:backward)
+        @test collapsed.adj == expected
+        @test _signature(ripserer(collapsed; dim_max=2)) ==
+            _signature(ripserer(f; dim_max=2))
+    end
+end
+
+@testset "Direct packed backward edges from Float32 matrices" begin
+    rng = MersenneTwister(579)
+    n = 265
+    D = fill(Inf32, n, n)
+    for v in 1:n
+        D[v, v] = -8 - mod(v, 5)
+    end
+    for ids in (1:2:255, 2:2:256, 257:260)
+        for (i, v) in enumerate(ids), j in 1:(i - 1)
+            u = ids[j]
+            D[u, v] = D[v, u] = rand(rng, (-7f0, -3f0, 1f0, 2f0, 4f0))
+        end
+    end
+    function check_collapse(D, cutoff, passes, ::Type{I}=Int32) where {I}
+        f = Rips{I}(D; threshold=cutoff)
+        @test !isnothing(PH._backward_dense_edge_keys(f))
+        actual = EdgeCollapsedRips(f; backend=:backward, passes).adj
+        expected = EdgeCollapsedRips(
+            Float64.(D); threshold=Float64(cutoff), backend=:backward, passes
+        ).adj
+        @test actual.colptr == expected.colptr
+        @test rowvals(actual) == rowvals(expected)
+        @test nonzeros(actual) == nonzeros(expected)
+    end
+    # Interleaved components include a small one and isolated nonzero births.
+    for cutoff in (-Inf32, -3f0, 2f0), passes in (1, 3)
+        check_collapse(D, cutoff, passes)
+    end
+    # The connected graph takes the early return from component grouping.
+    for v in 2:n
+        D[v - 1, v] = D[v, v - 1] = 1f0
+    end
+    check_collapse(D, 2f0, 3)
+    check_collapse(D, 2f0, 3, Int128)
+end
+
+@testset "Backward sparse assembly preserves interleaved columns" begin
+    adj = sparse([0 0 2 0 4 0
+                  0 1 0 3 0 0
+                  2 0 -1 0 0 0
+                  0 3 0 0 0 0
+                  4 0 0 0 0 0
+                  0 0 0 0 0 5])
+    f = Rips(adj; threshold=4)
+    collapsed = EdgeCollapsedRips(f; backend=:backward, passes=3).adj
+    @test collapsed.colptr == adj.colptr
+    @test rowvals(collapsed) == rowvals(adj)
+    @test nonzeros(collapsed) == nonzeros(adj)
+end
+
+@testset "Backward collapse reuses arrivals across successive grades" begin
+    D = [0 4 5 3 4 6 1
+         4 0 3 2 2 6 7
+         5 3 0 1 1 7 1
+         3 2 1 0 6 3 5
+         4 2 1 6 0 2 5
+         6 6 7 3 2 0 5
+         1 7 1 5 5 5 0]
+    # A pendant path makes the component sparse without changing the local jumps.
+    expanded = spzeros(Int, 64, 64)
+    expanded[1:7, 1:7] = sparse(D)
+    for v in 7:63
+        expanded[v, v + 1] = expanded[v + 1, v] = 7
+    end
+    for input in (D, sparse(D), expanded)
+        collapsed = EdgeCollapsedRips(input; threshold=7, backend=:backward)
+        # Two neighbors arrive at grade 5, then a third invalidates the next dominator.
+        @test collapsed.adj[1, 5] == 6
+    end
+end
+
+@testset "Later common neighbors across bitset words" begin
+    adjacency = zeros(UInt64, 3, 130)
+    ranks = fill(typemax(Int32), 130, 130)
+    common = UInt64[0x07, 0, 0]
+    adjacency[:, 1] .= common .| UInt64[0, 3, 2]
+    adjacency[:, 2] .= common .| UInt64[0, 1, 2]
+    ranks[65, 1:3] .= (7, 3, 9)
+    ranks[130, 1:3] .= (4, 5, 5)
+    future_words = fill(typemax(UInt64), 3)
+    arrivals = Vector{Tuple{Int32,Int32}}(undef, 130)
+
+    fail(cache) = PH._frontier_failure!(cache, adjacency, ranks, common, future_words, 1, 2, 3)
+    @test fail(nothing) === (Int32(7), nothing)
+    @test fail(arrivals) === (Int32(7), 2)
+    @test arrivals[1:2] == [(7, 65), (5, 130)]
+    @test future_words == UInt64[0, 1, 2]
+
+    common .= view(adjacency, :, 1) .& view(adjacency, :, 2)
+    @test fail(nothing) === (typemax(Int32), nothing)
+    @test fail(arrivals) === (typemax(Int32), 0)
+    @test all(iszero, future_words)
+end
+
+@testset "Dense distance input for edge collapse" begin
+    D = Float64[-2 1 3 2
+                1 -1 2 3
+                3 2 0 2
+                2 3 2 0]
+    for threshold in (nothing, 2.0), sparse_input in (false, true),
+            backend in (:auto, :packed, :sparse, :backward)
+        input = copy(D)
+        f = Rips{Int32}(D; threshold, sparse=sparse_input)
+        expected = EdgeCollapsedRips(f; backend, passes=3)
+        actual = EdgeCollapsedRips{Int32}(input; threshold, sparse=sparse_input, backend, passes=3)
+        @test input == D
+        input[1, 1] = -10
+        @test actual.adj == expected.adj
+        @test PH.threshold(actual) == PH.threshold(expected)
+    end
+    # The first invalid pair in the original order is in a later tile.
+    invalid = fill(3.0f0, 34, 34)
+    invalid[34, 1] = invalid[1, 34] = 0
+    invalid[3, 2] = 4
+    @test_throws ArgumentError("zero edges in input matrix") EdgeCollapsedRips(invalid)
+    @test_throws DimensionMismatch EdgeCollapsedRips(ones(Float32, 2, 3))
+end
+
 @testset "Dense H₀ spanning forest" begin
     D = [-3 -2 -2  5  5  5
          -2 -2 -2  5  5  5
@@ -192,5 +961,31 @@ end
     for dim_max in 1:4
         ref = ripserer(f; dim_max, reps=true)
         @test _simplex_signature.(ripserer(f; dim_max)) == _simplex_signature.(ref)
+    end
+end
+
+@testset "Packed terminal pairs on sparse Rips" begin
+    n = 70
+    D = zeros(Float32, n, n)
+    for u in 1:(n - 1)
+        D[u, u] = -mod(u, 3)
+        for v in (u + 1):(n - 1)
+            min(v - u, n - 1 + u - v) <= 16 || continue
+            D[u, v] = D[v, u] = 1 + mod(u + 2v, 4)
+        end
+    end
+    D[end, end] = 5
+    f = Rips{Int32}(sparse(D); threshold=3)
+    collapsed = EdgeCollapsedRips{Int32,Float32}(f.adj, PH.threshold(f))
+    for input in (f, collapsed), dim_max in (1, 2)
+        @test !isnothing(PH._terminal_rips_pairs(input, false))
+        ref = ripserer(input; dim_max, reps=true)
+        for alg in (:cohomology, :parallel_cohomology)
+            actual = ripserer(input; dim_max, alg, reps=0:(dim_max - 1))
+            @test _simplex_signature.(actual) == _simplex_signature.(ref)
+            @test all(d -> d.filtration === input, actual)
+            @test map(d -> representative.(d), actual[1:dim_max]) ==
+                map(d -> representative.(d), ref[1:dim_max])
+        end
     end
 end

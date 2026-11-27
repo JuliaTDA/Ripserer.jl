@@ -13,18 +13,100 @@
 # the birth times of cofaces.
 #
 # See https://link.springer.com/chapter/10.1007%2F978-3-642-23175-9_7 for more info.
-@generated function _cubemap(input::Array{T,N}) where {T,N}
-    quote
-        result = similar(input, size(input) .* 2 .- 1)
-        result .= typemin(T)
-        @inbounds @nloops $N i input begin
-            index = CartesianIndex{$N}(@ntuple $N i)
-            value = input[index]
-            @nexprs $N j -> (range_j = max(2i_j - 2, 1):min(2i_j, size(result, j)))
-            (@nref $N result range) .= max.((@nref $N result range), value)
-        end
-        return result
+function _cubemap(input::Array{T,N}) where {T,N}
+    if N in (2, 3) && isbitstype(T)
+        return _stream_cubemap(input)
     end
+    return _cubemap_separable(input)
+end
+
+function _cubemap_separable(input::Array{T,N}) where {T,N}
+    result = similar(input, size(input) .* 2 .- 1)
+    vertex_offset = oneunit(CartesianIndex{N})
+    @inbounds for vertex in CartesianIndices(input)
+        result[2 * vertex - vertex_offset] = input[vertex]
+    end
+    # Fill the even coordinates of one axis at a time. Its two neighbours
+    # already store the maximum along every previously expanded axis.
+    for axis in 1:N
+        step = _one_hot(axis, Val(N))
+        ranges = ntuple(Val(N)) do i
+            first = i == axis ? 2 : 1
+            stride = i < axis ? 1 : 2
+            first:stride:size(result, i)
+        end
+        @inbounds for cell in CartesianIndices(ranges)
+            result[cell] = max(result[cell - step], result[cell + step])
+        end
+    end
+    return result
+end
+
+# Write complete lines along the contiguous axis. Combining the axes keeps
+# the order of the pairwise maxima and avoids revisiting the output grid.
+@inline function _write_cubemap_line!(output, start, input, width, line)
+    @inbounds begin
+        left = input[line + 1]
+        for x in 1:(width - 1)
+            right = input[line + x + 1]
+            output[start + 2x - 1] = left
+            output[start + 2x] = max(left, right)
+            left = right
+        end
+        output[start + 2width - 1] = left
+    end
+    return nothing
+end
+
+@inline function _write_cubemap_line!(output, start, input, width, line, adjacent)
+    @inbounds begin
+        a, b = input[line + 1], input[adjacent + 1]
+        for x in 1:(width - 1)
+            c, d = input[line + x + 1], input[adjacent + x + 1]
+            output[start + 2x - 1] = max(a, b)
+            output[start + 2x] = max(max(a, c), max(b, d))
+            a, b = c, d
+        end
+        output[start + 2width - 1] = max(a, b)
+    end
+    return nothing
+end
+
+@inline function _write_cubemap_line!(output, start, input, width, line, adjacent, above, opposite)
+    @inbounds begin
+        a, b, c, d = input[line + 1], input[adjacent + 1], input[above + 1], input[opposite + 1]
+        for x in 1:(width - 1)
+            e, f, g, h = input[line + x + 1], input[adjacent + x + 1],
+                         input[above + x + 1], input[opposite + x + 1]
+            output[start + 2x - 1] = max(max(a, b), max(c, d))
+            output[start + 2x] = max(max(max(a, e), max(b, f)), max(max(c, g), max(d, h)))
+            a, b, c, d = e, f, g, h
+        end
+        output[start + 2width - 1] = max(max(a, b), max(c, d))
+    end
+    return nothing
+end
+
+function _stream_cubemap(input)
+    output = similar(input, size(input) .* 2 .- 1)
+    width = size(input, 1)
+    plane = width * size(input, 2)
+    sx, sy, sz = size(output, 1), size(output, 2), size(output, 3)
+    for z in 1:sz, y in 1:sy
+        line = ((y - 1) >>> 1) * width + ((z - 1) >>> 1) * plane
+        start = ((z - 1) * sy + (y - 1)) * sx
+        if iseven(z) && iseven(y)
+            _write_cubemap_line!(output, start, input, width,
+                                 line, line + width, line + plane, line + plane + width)
+        elseif iseven(z)
+            _write_cubemap_line!(output, start, input, width, line, line + plane)
+        elseif iseven(y)
+            _write_cubemap_line!(output, start, input, width, line, line + width)
+        else
+            _write_cubemap_line!(output, start, input, width, line)
+        end
+    end
+    return output
 end
 
 _one_hot(i, ::Val{N}) where {N} = CartesianIndex{N}(ntuple(isequal(i), Val(N)))
@@ -118,6 +200,62 @@ Base.abs(cube::Cube) = cube
 @generated Base.length(::Type{<:Cube{D}}) where {D} = :($(2^D))
 vertices(cube::Cube{D}) where {D} = _from_cubemap(index(cube), Val(length(cube)))
 
+mutable struct _CubicalByteMap{K,T}
+    values::Union{Array{UInt8,K},Array{T,K}}
+    first_grade::T
+    lock::ReentrantLock
+    expanded::Threads.Atomic{Bool}
+end
+
+function _CubicalByteMap(values::Array{UInt8,K}, first_grade::T) where {K,T}
+    return _CubicalByteMap{K,T}(values, first_grade, ReentrantLock(), Threads.Atomic{Bool}(false))
+end
+
+function _materialize_cubemap(map::_CubicalByteMap{K,T}, vertex_shape) where {K,T}
+    # Publish the decoded array once. Later readers can use it without
+    # locking, and the packed grades are released after expansion.
+    map.expanded[] && return map.values::Array{T,K}
+    return lock(map.lock) do
+        if !map.expanded[]
+            values = map.values::Array{UInt8,K}
+            decoded = T.(values) .+ map.first_grade
+            # Older serialized maps store encoded grades for every cell.
+            map.values = size(values) == vertex_shape ? _cubemap(decoded) : decoded
+            map.expanded[] = true
+        end
+        return map.values::Array{T,K}
+    end
+end
+
+mutable struct _CubicalRankMap{K,T}
+    values::Union{Array{UInt32,K},Array{T,K}}
+    levels::Vector{T}
+    lock::ReentrantLock
+    expanded::Threads.Atomic{Bool}
+end
+
+function _CubicalRankMap(values::Array{UInt32,K}, levels::Vector{T}) where {K,T}
+    return _CubicalRankMap{K,T}(values, levels, ReentrantLock(), Threads.Atomic{Bool}(false))
+end
+
+function _materialize_cubemap(map::_CubicalRankMap{K,T}, vertex_shape) where {K,T}
+    map.expanded[] && return map.values::Array{T,K}
+    return lock(map.lock) do
+        if !map.expanded[]
+            ranks = map.values::Array{UInt32,K}
+            levels = map.levels
+            decoded = similar(ranks, T)
+            @inbounds for i in eachindex(ranks)
+                decoded[i] = levels[ranks[i]]
+            end
+            map.values = size(ranks) == vertex_shape ? _cubemap(decoded) : decoded
+            map.levels = T[]
+            map.expanded[] = true
+        end
+        return map.values::Array{T,K}
+    end
+end
+
 """
     Cubical{T, K} <: AbstractFiltration{CartesianIndex{K}, T}
 
@@ -153,8 +291,16 @@ julia> ripserer(Cubical(image))[2]
 """
 struct Cubical{K,T,A<:AbstractArray{T,K}} <: AbstractFiltration{CartesianIndex{K},T}
     data::A
-    cubemap::A
+    cubemap::Union{A,_CubicalByteMap{K,T},_CubicalRankMap{K,T}}
     threshold::T
+end
+
+@inline function Base.getproperty(f::Cubical{K,T,A}, name::Symbol) where {K,T,A}
+    value = getfield(f, name)
+    if name === :cubemap
+        return (value isa A ? value : _materialize_cubemap(value, size(getfield(f, :data))))::A
+    end
+    return value
 end
 
 function Cubical(

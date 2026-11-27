@@ -5,7 +5,8 @@ struct _RipsApparentPairs{F}
     neighbors::Matrix{UInt64}
 end
 
-function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}) where {I,T}
+function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, parallel) where {I,T}
+    parallel && return nothing
     n = nv(rips)
     neighbors = zeros(UInt64, cld(n, 64), n)
     @inbounds for v in 1:n, w in (v + 1):n
@@ -16,6 +17,19 @@ function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}) where {I,T}
         end
     end
     return _RipsApparentPairs(rips, neighbors)
+end
+
+function _terminal_rips_pairs(
+    rips::Union{Rips{I,T,<:SparseMatrixCSC},EdgeCollapsedRips{I,T}}, _
+) where {I,T}
+    n = nv(rips)
+    # Moderate dense graphs amortize the temporary grade matrix. Sparse
+    # graphs are cheaper to enumerate directly from their existing columns.
+    64 <= n <= 2048 && isbitstype(T) && sizeof(T) <= 8 || return nothing
+    adj = adjacency_matrix(rips)
+    nnz(adj) >= n * (8cld(n, 64) + 1) || return nothing
+    grades = Matrix(adj)
+    return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
 end
 
 # Enumerate common neighbors in descending vertex order. The word
@@ -55,10 +69,10 @@ function _indexed_cofacet(filtration, column, vs, w)
     return isodd(length(vs) - larger) ? -sx : sx
 end
 
-function _indexed_coboundary(pairs::_RipsApparentPairs, filtration, column)
+function _indexed_coboundary(pairs::_RipsApparentPairs, _, column)
     vs = vertices(column)
     neighbors = _CommonNeighbors(pairs.neighbors, vs, 0)
-    return (_indexed_cofacet(filtration, column, vs, w) for w in neighbors)
+    return (_indexed_cofacet(pairs.filtration, column, vs, w) for w in neighbors)
 end
 
 @inline function _has_equal_cofacet_above(pairs, vs, grade, lower)
@@ -141,4 +155,68 @@ function _sorted_h0_edges(rips::Rips{I,T,<:Matrix}) where {I,T}
         pop!(remaining)
     end
     return sort!(forest)
+end
+
+function _collapsed_component_vertices(rips::EdgeCollapsedRips)
+    n = nv(rips)
+    sets = IntDisjointSets(n)
+    adj = adjacency_matrix(rips)
+    rows, weights = rowvals(adj), nonzeros(adj)
+    @inbounds for u in 1:n, i in nzrange(adj, u)
+        v, grade = rows[i], weights[i]
+        if v > u && !iszero(grade) && grade <= threshold(rips)
+            union!(sets, u, v)
+        end
+    end
+    components = Dict{Int,Vector{Int}}()
+    for v in 1:n
+        push!(get!(Vector{Int}, components, find_root!(sets, v)), v)
+    end
+    return sort!(collect(values(components)); by=first)
+end
+
+_global_rips_cell(::Nothing, _) = nothing
+
+function _global_rips_cell(cell::Simplex{D,T,I}, ids) where {D,T,I}
+    global_vertices = map(v -> I(ids[v]), vertices(cell))
+    result = Simplex{D,T,I}(index(global_vertices), birth(cell))
+    return sign(cell) < 0 ? -result : result
+end
+
+function _global_rips_representative(rep::Chain{F,S}, ids) where {F,S}
+    return Chain{F,S}(map(rep) do element
+        ChainElement{S,F}(_global_rips_cell(simplex(element), ids), coefficient(element))
+    end)
+end
+
+_global_rips_representative(rep::AbstractVector, ids) = map(s -> _global_rips_cell(s, ids), rep)
+
+function _global_rips_interval(bar, ids)
+    bs = _global_rips_cell(birth_simplex(bar), ids)
+    ds = _global_rips_cell(death_simplex(bar), ids)
+    if hasproperty(bar, :representative)
+        rep = _global_rips_representative(representative(bar), ids)
+        return PersistenceInterval(birth(bar), death(bar); birth_simplex=bs, death_simplex=ds,
+                                   representative=rep)
+    end
+    return PersistenceInterval(birth(bar), death(bar); birth_simplex=bs, death_simplex=ds)
+end
+
+function _component_cohomology(rips::EdgeCollapsedRips{I,T}, cutoff, field, dim_max, reps) where {I,T}
+    components = _collapsed_component_vertices(rips)
+    count(ids -> length(ids) > 1, components) >= 2 || return nothing
+    parts = Vector{Vector{PersistenceDiagram}}(undef, length(components))
+    Threads.@threads for i in eachindex(components)
+        ids = components[i]
+        # Sorted vertex IDs preserve simplex order within the component.
+        local_rips = EdgeCollapsedRips{I,T}(rips.adj[ids, ids], threshold(rips))
+        parts[i] = _cohomology(local_rips, cutoff, false, field, dim_max, reps, true, false)
+    end
+    return map(0:dim_max) do d
+        bars = PersistenceInterval[]
+        for (ids, diagrams) in zip(components, parts), bar in diagrams[d + 1]
+            push!(bars, _global_rips_interval(bar, ids))
+        end
+        return _backend_diagram(rips, field, d, bars)
+    end
 end

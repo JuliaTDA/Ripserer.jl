@@ -54,6 +54,14 @@ end
     f = Rips(sparse([0 1 1; 1 1 1; 1 1 0]))
     edge = simplex(f, Val(1), (3, 2))
     @test vertices(only(TDARipserer.coboundary(f, edge))) == (3, 2, 1)
+    @test isempty(TDARipserer.coboundary(f, edge, Val(false)))
+    vertex = simplex(f, Val(0), (2,))
+    cofacets = Tuple{Int,Int}[]
+    for cofacet in TDARipserer.coboundary(f, vertex)
+        push!(cofacets, vertices(cofacet))
+    end
+    @test cofacets == [(3, 2), (2, 1)]
+    @test vertices(only(TDARipserer.coboundary(f, vertex, Val(false)))) == (3, 2)
 end
 
 @testset "Construction does not alter input" begin

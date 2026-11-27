@@ -160,6 +160,32 @@ function _check_distance_matrix(dist::AbstractMatrix)
     end
 end
 
+function _check_distance_matrix(dist::Matrix{T}) where {T<:Union{Float32,Float64}}
+    n = LinearAlgebra.checksquare(dist)
+    # Keep both halves of each symmetric tile in cache.
+    tile = 32
+    @inbounds for j_start in 1:tile:n, i_start in 1:tile:j_start
+        i_end = min(i_start + tile - 1, n)
+        j_end = min(j_start + tile - 1, n)
+        for j in j_start:j_end
+            grade_j = dist[j, j]
+            for i in i_start:min(i_end, j - 1)
+                weight = dist[i, j]
+                if iszero(weight) || weight < max(grade_j, dist[i, i]) || weight != dist[j, i]
+                    # Use the original order to report the first invalid pair.
+                    return invoke(_check_distance_matrix, Tuple{AbstractMatrix}, dist)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _checked_rips_threshold(dists::AbstractMatrix{T}, threshold) where {T}
+    _check_distance_matrix(dists)
+    return isnothing(threshold) ? radius(dists) : T(threshold)
+end
+
 """
     Rips{I, T} <: AbstractRipsFiltration{I, T}
 
@@ -221,8 +247,7 @@ end
 function Rips{I}(
     dists::AbstractMatrix{T}; threshold=nothing, sparse=false, verbose=false
 ) where {I,T}
-    _check_distance_matrix(dists)
-    thresh = isnothing(threshold) ? radius(dists) : T(threshold)
+    thresh = _checked_rips_threshold(dists, threshold)
     if sparse
         adj = SparseArrays.sparse(dists)
     else
