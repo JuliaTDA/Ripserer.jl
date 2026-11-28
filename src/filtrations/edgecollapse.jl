@@ -703,12 +703,25 @@ function _backward_compact_ranks(adjacency, endpoints)
     return _BackwardCompactRanks(copy(adjacency), starts, Vector{Int32}(undef, next - 1))
 end
 
-function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births)
+function _prefer_compact_backward_ranks(n, edges, parallel=false)
+    n >= 1024 && edges < (typemax(Int32) - n) ÷ 2 || return false
+    cld(edges, n) <= 16 && return true
+    # Concurrent large components benefit from a lower combined footprint.
+    # Use a lower density limit when one component runs on its own.
+    inverse_density = parallel ? 14 : 32
+    n >= 2048 && inverse_density * Int64(edges) <= Int64(n)^2 || return false
+    # Count 32-bit entries, including both directions, the diagonal, and
+    # each word's UInt64 mask and Int32 offset. Keep dense lookup for
+    # more heavily connected components and larger compact tables.
+    entries = Int64(n) * (3 * cld(n, 64) + 1) + 2 * edges
+    return entries <= (1 << 22)
+end
+
+function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, parallel::Bool=false)
     absent = typemax(Int32)
     max(n, length(simplices)) < absent ||
         throw(OverflowError("backward edge collapse requires Int32 ranks and vertex IDs"))
-    edges = length(endpoints)
-    compact = n >= 1024 && cld(edges, n) <= 16 && edges < (absent - n) ÷ 2
+    compact = _prefer_compact_backward_ranks(n, length(endpoints), parallel)
     return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, Val(compact))
 end
 
@@ -871,6 +884,8 @@ function _backward_core_graph(filtration::Rips{I,T}, simplices, endpoints, verbo
         return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births)
     end
 
+    threaded = !verbose && Threads.nthreads() > 1 && length(groups) > 1 && length(endpoints) >= 10_000
+    parallel = threaded && count(ids -> length(ids) >= 2048, vertices) >= 2
     function collapse_part(part)
         edge_ids = groups[part]
         ids = vertices[part]
@@ -887,10 +902,10 @@ function _backward_core_graph(filtration::Rips{I,T}, simplices, endpoints, verbo
             end
         end
         return _backward_component(length(ids), view(simplices, edge_ids), local_edges, verbose,
-                                   passes, view(vertex_births, ids))
+                                   passes, view(vertex_births, ids), parallel)
     end
     results = Vector{SparseMatrixCSC{T,Int}}(undef, length(groups))
-    if !verbose && Threads.nthreads() > 1 && length(groups) > 1 && length(endpoints) >= 10_000
+    if threaded
         Threads.@threads for part in eachindex(groups)
             results[part] = collapse_part(part)
         end
@@ -918,9 +933,10 @@ uses packed neighborhoods for 32–4096 vertices with at least four edges per
 vertex (mean degree at least eight).
 
 The `:backward` backend shifts and trims edges in descending filtration order.
-It stores Int32 ranks densely or only for present edges on large, sparse
-connected components. Components can run in parallel. The backend can
-retain different edges at tied grades.
+It stores Int32 ranks densely or only for present edges. It chooses a
+format per component based on edge count, the estimated rank footprint,
+and whether large components run in parallel. The backend can retain different edges at
+tied grades.
 Use `passes` to repeat a collapse until the specified limit or until the
 adjacency stops changing. The backward backend reuses its ranks and
 neighborhoods between passes.

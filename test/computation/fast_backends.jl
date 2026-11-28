@@ -950,6 +950,15 @@ end
 end
 
 @testset "Compact backward edge ranks" begin
+    @test PH._prefer_compact_backward_ranks(1025, 4090)
+    @test !PH._prefer_compact_backward_ranks(1024, 66_517, true)
+    @test PH._prefer_compact_backward_ranks(2048, 265_426, true)
+    @test PH._prefer_compact_backward_ranks(4096, 335_003)
+    @test !PH._prefer_compact_backward_ranks(4096, 886_437)
+    @test !PH._prefer_compact_backward_ranks(4096, 1_061_000)
+    @test PH._prefer_compact_backward_ranks(4096, 1_061_000, true)
+    @test !PH._prefer_compact_backward_ranks(4096, 1_587_481, true)
+    @test !PH._prefer_compact_backward_ranks(6144, 2_389_000, true)
     n = 1025
     rows, cols, grades = Int[], Int[], Float32[]
     for u in 1:n, v in (u + 1):min(u + 4, n)
