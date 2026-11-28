@@ -660,15 +660,67 @@ function _backward_sparse_result(adjacency, ranks, simplices, vertex_births::Abs
     return SparseMatrixCSC(n, n, colptr, rows, weights)
 end
 
+# The original neighborhood determines each rank's position. The sweep can
+# change or remove edges without relocating the ranks of the remaining edges.
+struct _BackwardCompactRanks
+    neighbors::Matrix{UInt64}
+    starts::Matrix{Int32}
+    ranks::Vector{Int32}
+end
+
+@inline function _backward_rank_position(storage::_BackwardCompactRanks, u, v)
+    word_index = _collapse_word(u)
+    bit = _collapse_bit(u)
+    @inbounds word = storage.neighbors[word_index, v]
+    iszero(word & bit) && return 0
+    return @inbounds storage.starts[word_index, v] + count_ones(word & (bit - UInt64(1)))
+end
+
+@inline function Base.getindex(storage::_BackwardCompactRanks, u, v)
+    position = _backward_rank_position(storage, u, v)
+    iszero(position) && return typemax(Int32)
+    return @inbounds storage.ranks[position]
+end
+
+@inline function Base.setindex!(storage::_BackwardCompactRanks, rank, u, v)
+    position = _backward_rank_position(storage, u, v)
+    @boundscheck checkbounds(storage.ranks, position)
+    return @inbounds storage.ranks[position] = rank
+end
+
+function _backward_compact_ranks(adjacency, endpoints)
+    @inbounds for edge in endpoints
+        u, v = _backward_edge_vertices(edge)
+        adjacency[_collapse_word(u), v] |= _collapse_bit(u)
+        adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+    end
+    starts = Matrix{Int32}(undef, size(adjacency))
+    next = 1
+    @inbounds for i in eachindex(adjacency, starts)
+        starts[i] = next
+        next += count_ones(adjacency[i])
+    end
+    return _BackwardCompactRanks(copy(adjacency), starts, Vector{Int32}(undef, next - 1))
+end
+
 function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births)
     absent = typemax(Int32)
     max(n, length(simplices)) < absent ||
         throw(OverflowError("backward edge collapse requires Int32 ranks and vertex IDs"))
-    ranks = fill(absent, n, n)
+    edges = length(endpoints)
+    compact = n >= 1024 && cld(edges, n) <= 16 && edges < (absent - n) ÷ 2
+    return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, Val(compact))
+end
+
+function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, ::Val{Compact}) where {Compact}
+    absent = typemax(Int32)
     adjacency = zeros(UInt64, cld(n, 64), n)
     @inbounds for v in 1:n
-        ranks[v, v] = 0
         adjacency[_collapse_word(v), v] = _collapse_bit(v)
+    end
+    ranks = Compact ? _backward_compact_ranks(adjacency, endpoints) : fill(absent, n, n)
+    @inbounds for v in 1:n
+        ranks[v, v] = 0
     end
     # Tied edges share a rank. That rank indexes a representative edge of
     # the grade so the output keeps the original weight and its precision.
@@ -679,8 +731,10 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
             last_same_grade = i
         end
         ranks[u, v] = ranks[v, u] = last_same_grade
-        adjacency[_collapse_word(u), v] |= _collapse_bit(u)
-        adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+        if !Compact
+            adjacency[_collapse_word(u), v] |= _collapse_bit(u)
+            adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+        end
     end
     frontier = similar(adjacency)
     common = zeros(UInt64, size(adjacency, 1))
@@ -864,8 +918,9 @@ uses packed neighborhoods for 32–4096 vertices with at least four edges per
 vertex (mean degree at least eight).
 
 The `:backward` backend shifts and trims edges in descending filtration order.
-It uses a dense Int32 rank matrix per connected component, and can process
-components in parallel. It can retain different edges at tied grades.
+It stores Int32 ranks densely or only for present edges on large, sparse
+connected components. Components can run in parallel. The backend can
+retain different edges at tied grades.
 Use `passes` to repeat a collapse until the specified limit or until the
 adjacency stops changing. The backward backend reuses its ranks and
 neighborhoods between passes.

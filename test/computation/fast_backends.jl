@@ -949,6 +949,29 @@ end
     @test all(iszero, future_words)
 end
 
+@testset "Compact backward edge ranks" begin
+    n = 1025
+    rows, cols, grades = Int[], Int[], Float32[]
+    for u in 1:n, v in (u + 1):min(u + 4, n)
+        grade = Float32(1 + mod(u + v, 5))
+        push!(rows, u, v)
+        push!(cols, v, u)
+        push!(grades, grade, grade)
+    end
+    filtration = Rips(sparse(rows, cols, grades, n, n); threshold=5.0f0)
+    simplices = PH._sort_backward_edges!(PH.edges(filtration))
+    endpoints = [minmax(Int.(vertices(edge))...) for edge in simplices]
+    births = PH.births(filtration)
+    for passes in (1, 3)
+        dense = PH._backward_component(n, simplices, endpoints, false, passes, births, Val(false))
+        compact = PH._backward_component(n, simplices, endpoints, false, passes, births, Val(true))
+        automatic = EdgeCollapsedRips(filtration; backend=:backward, passes).adj
+        @test dense.colptr == compact.colptr == automatic.colptr
+        @test rowvals(dense) == rowvals(compact) == rowvals(automatic)
+        @test nonzeros(dense) == nonzeros(compact) == nonzeros(automatic)
+    end
+end
+
 @testset "Dense distance input for edge collapse" begin
     D = Float64[-2 1 3 2
                 1 -1 2 3
