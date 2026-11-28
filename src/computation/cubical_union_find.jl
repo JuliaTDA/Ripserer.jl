@@ -971,8 +971,10 @@ function _try_byte_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{Fl
         return _cubical_3d_diagrams(packed, options.cutoff, options.verbose, options.field,
             options.dim_max, encoding, levels, original)
     end
-    result = _ripserer(Val(:cubical_union_find), packed, options.cutoff, options.verbose,
-        options.field, options.dim_max, options.reps, options.implicit)
+    result = Base.inferencebarrier(_ripserer)(
+        Val(:cubical_union_find), packed, options.cutoff, options.verbose,
+        options.field, options.dim_max, options.reps, options.implicit
+    )
 
     # Volumes beyond the packed index range use the generic forests and
     # restore the grade type and metadata after reduction.
@@ -1058,7 +1060,7 @@ end
 _try_ranked_cubical(data, options, kwargs) = nothing
 
 function _try_ranked_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{Float32,Float64}}
-    length(data) >= (1 << 19) && all(>(1), size(data)) &&
+    all(>(1), size(data)) &&
         options.implicit && options.field === Mod{2} && options.cutoff >= 0 &&
         options.dim_max in (1, 2) && !any(d -> _reps(options.reps, d), 0:options.dim_max) ||
         return nothing

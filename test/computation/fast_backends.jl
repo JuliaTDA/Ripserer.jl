@@ -711,8 +711,8 @@ end
 
 @testset "Exact cubical grade ranks" begin
     rng = MersenneTwister(163141)
-    for T in (Float32, Float64)
-        data = rand(rng, T, 64, 64, 128) .- T(0.5)
+    for T in (Float32, Float64), shape in ((64, 64, 128), (22, 21, 19), (5, 4, 3))
+        data = rand(rng, T, shape...) .- T(0.5)
         data[1, 1, 1] = zero(T)
         for position in ((2, 1, 1), (1, 2, 1), (1, 1, 2))
             data[position...] = T(0.375)

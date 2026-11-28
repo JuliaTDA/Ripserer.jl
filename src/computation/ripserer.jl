@@ -161,9 +161,18 @@ function ripserer(F::Type, args...; kwargs...)
         result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
         result = _try_ranked_cubical(args[1], ripserer_kwargs, filtration_kwargs)
         result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
+        # Compile the generic reduction when it is selected. Its other
+        # specializations need not be in the packed volume's package image.
+        return Base.inferencebarrier(_ripserer_from_input)(
+            F, args, start_time, ripserer_kwargs, filtration_kwargs
+        )
     end
-    filtration = F(args...; verbose=ripserer_kwargs.verbose, filtration_kwargs...)
-    return _ripserer(filtration, start_time; ripserer_kwargs...)
+    return _ripserer_from_input(F, args, start_time, ripserer_kwargs, filtration_kwargs)
+end
+
+@inline function _ripserer_from_input(F, args, start_time, options, kwargs)
+    filtration = F(args...; verbose=options.verbose, kwargs...)
+    return _ripserer(filtration, start_time; options...)
 end
 
 # Default: Rips
