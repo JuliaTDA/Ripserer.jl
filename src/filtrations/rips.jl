@@ -162,6 +162,10 @@ end
 
 function _check_distance_matrix(dist::Matrix{T}) where {T<:Union{Float32,Float64}}
     n = LinearAlgebra.checksquare(dist)
+    if all(i -> @inbounds(iszero(dist[i, i])), 1:n)
+        _positive_symmetric_distances(dist, n) && return nothing
+        return invoke(_check_distance_matrix, Tuple{AbstractMatrix}, dist)
+    end
     # Keep both halves of each symmetric tile in cache.
     tile = 32
     @inbounds for j_start in 1:tile:n, i_start in 1:tile:j_start
@@ -179,6 +183,26 @@ function _check_distance_matrix(dist::Matrix{T}) where {T<:Union{Float32,Float64
         end
     end
     return nothing
+end
+
+# With zero vertex births, each upper-triangular distance must be positive
+# and equal to its transpose. Accumulate failures across each tile so the
+# inner loop can run without an early exit for each pair.
+function _positive_symmetric_distances(dist, n)
+    tile = 16
+    @inbounds for j_start in 1:tile:n, i_start in 1:tile:j_start
+        i_end = min(i_start + tile - 1, n)
+        j_end = min(j_start + tile - 1, n)
+        valid = true
+        for j in j_start:j_end
+            @simd for i in i_start:min(i_end, j - 1)
+                weight = dist[i, j]
+                valid &= (weight > 0) & (weight == dist[j, i])
+            end
+        end
+        valid || return false
+    end
+    return true
 end
 
 function _checked_rips_threshold(dists::AbstractMatrix{T}, threshold) where {T}

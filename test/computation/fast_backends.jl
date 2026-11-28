@@ -973,6 +973,33 @@ end
     @test_throws DimensionMismatch EdgeCollapsedRips(ones(Float32, 2, 3))
 end
 
+@testset "Dense floating-point distances with zero vertex births" begin
+    for T in (Float32, Float64), n in (15, 16, 17, 33)
+        distances = fill(T(2), n, n)
+        for i in 1:n
+            distances[i, i] = -zero(T)
+        end
+        distances[1, n] = distances[n, 1] = T(Inf)
+        @test isnothing(PH._check_distance_matrix(distances))
+        for (a, b, message) in ((-zero(T), -zero(T), "zero edges in input matrix"),
+                                (-one(T), -one(T), "edges with birth value lower than vertex births in input matrix"),
+                                (T(2), T(3), "input matrix not symmetric"),
+                                (T(NaN), T(NaN), "input matrix not symmetric"))
+            distances[1, n] = a
+            distances[n, 1] = b
+            @test_throws ArgumentError(message) PH._check_distance_matrix(distances)
+        end
+    end
+    # Even with zero diagonal, use the original pair order for errors.
+    invalid = ones(Float32, 33, 33)
+    for i in axes(invalid, 1)
+        invalid[i, i] = 0.0f0
+    end
+    invalid[1, 33] = invalid[33, 1] = 0.0f0
+    invalid[3, 2] = 4.0f0
+    @test_throws ArgumentError("zero edges in input matrix") Rips(invalid)
+end
+
 @testset "Dense H₀ spanning forest" begin
     D = [-3 -2 -2  5  5  5
          -2 -2 -2  5  5  5
