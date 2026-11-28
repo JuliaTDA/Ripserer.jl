@@ -789,8 +789,7 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     return intervals
 end
 
-_cubical_parallel_volume(f::Cubical) = _cubical_parallel_volume(length(f.data))
-_cubical_parallel_volume(n::Integer) = Threads.nthreads() > 1 && n >= (1 << 19)
+_cubical_parallel_volume(f) = Threads.nthreads() > 1 && length(f.data) >= (1 << 19)
 
 function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, parallel,
                            keys=nothing, levels=nothing,
@@ -1103,8 +1102,7 @@ function _try_ranked_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{
     all(x -> isfinite(x) && !isequal(x, -zero(T)), data) || return nothing
     level = T(get(kwargs, :threshold, Inf))
     isnan(level) && return nothing
-    n = length(data)
-    reuse = Val(n >= (1 << 22) || (n >= 8192 && !_cubical_parallel_volume(n)))
+    reuse = Val(length(data) >= 8192)
     return _ranked_cubical(data, options, level, isempty(kwargs), reuse)
 end
 
