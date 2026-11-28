@@ -89,6 +89,10 @@ end
 
 function _stream_cubemap(input)
     output = similar(input, size(input) .* 2 .- 1)
+    return _stream_cubemap!(output, input)
+end
+
+function _stream_cubemap!(output, input)
     width = size(input, 1)
     plane = width * size(input, 2)
     sx, sy, sz = size(output, 1), size(output, 2), size(output, 3)

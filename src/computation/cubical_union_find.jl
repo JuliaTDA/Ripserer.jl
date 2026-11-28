@@ -1106,6 +1106,23 @@ function _try_ranked_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{
     return _ranked_cubical(data, options, level, isempty(kwargs), reuse)
 end
 
+# Retain at most 8 MiB for the packed grades. Returned filtrations use their
+# own rank map. Taking the buffer out of the slot gives each call exclusive use.
+const _cubical_rank_scratch = Ref{Union{Nothing,Array{UInt32,3}}}(nothing)
+const _cubical_rank_scratch_lock = ReentrantLock()
+
+function _take_cubical_rank_scratch(shape)
+    reused = lock(_cubical_rank_scratch_lock) do
+        cached = _cubical_rank_scratch[]
+        if cached !== nothing && size(cached) == shape
+            _cubical_rank_scratch[] = nothing
+            return cached
+        end
+        return nothing
+    end
+    return reused === nothing ? Array{UInt32,3}(undef, shape) : reused
+end
+
 function _ranked_cubical(
     data::Array{T,3}, options, level, default_threshold, ::Val{Reuse}
 ) where {T,Reuse}
@@ -1113,7 +1130,24 @@ function _ranked_cubical(
     default_threshold && (level = last(levels))
     # The threshold comparison admits +0.0 even when the cutoff is -0.0.
     rank_limit = searchsortedlast(levels, iszero(level) ? zero(T) : level)
-    packed = Cubical(ranks; threshold=UInt32(rank_limit))
+    shape = 2 .* size(data) .- 1
+    reuse_scratch = Reuse && prod(shape) <= (1 << 21)
+    cubemap = reuse_scratch ? _take_cubical_rank_scratch(shape) : Array{UInt32,3}(undef, shape)
+    try
+        _stream_cubemap!(cubemap, ranks)
+        packed = Cubical{3,UInt32,typeof(ranks)}(ranks, cubemap, UInt32(rank_limit))
+        return _ranked_cubical_diagrams(packed, data, ranks, levels, level, options, Val(Reuse))
+    finally
+        # Skip retention during package precompilation.
+        if reuse_scratch && ccall(:jl_generating_output, Cint, ()) == 0
+            lock(_cubical_rank_scratch_lock) do
+                _cubical_rank_scratch[] = cubemap
+            end
+        end
+    end
+end
+
+function _ranked_cubical_diagrams(packed, data::Array{T,3}, ranks, levels, level, options, ::Val{Reuse}) where {T,Reuse}
     original = Cubical{3,T,typeof(data)}(data, _CubicalRankMap(ranks, levels), level)
     index_overflow_check(original, options.field, options.dim_max)
     encoding = if Reuse

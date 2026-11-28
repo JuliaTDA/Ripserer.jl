@@ -747,6 +747,21 @@ end
     end
 end
 
+@testset "Ranked cubical scratch is independent of returned filtrations" begin
+    rng = MersenneTwister(41769)
+    inputs = (rand(rng, Float64, 22, 21, 19), rand(rng, Float64, 22, 21, 19))
+    options = (; alg=:cubical_union_find, dim_max=2, threshold=0.8)
+    references = map(inputs) do data
+        ripserer(Cubical(data; options.threshold); alg=options.alg, dim_max=options.dim_max)
+    end
+    serial = map(data -> ripserer(Cubical, data; options...), inputs)
+    parallel = fetch.(map(data -> Threads.@spawn(ripserer(Cubical, data; options...)), inputs))
+    for results in (serial, parallel), i in eachindex(inputs)
+        @test map(_simplex_signature, results[i]) == map(_simplex_signature, references[i])
+        @test results[i][1].filtration.cubemap == references[i][1].filtration.cubemap
+    end
+end
+
 @testset "Backward edge collapse and components" begin
     # Interleave components so local simplex indices differ from global ones.
     D = fill(8, 11, 11)
