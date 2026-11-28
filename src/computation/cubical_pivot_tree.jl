@@ -239,6 +239,39 @@ end
 @inline _cubical_rank_slot(::Vector{Int32}, face) = _cubical_square_slot(face)
 @inline _cubical_rank_slot(::Union{Vector{UInt32},_CubicalGradeWords}, face) = face
 
+struct _CubicalSparseRanks
+    masks::Vector{UInt64}
+    offsets::Vector{Int32}
+    ranks::Vector{Int32}
+end
+
+# The cofacet masks and the ordered squares use the same inclusion rule.
+# Only those squares are assigned a rank and subsequently looked up.
+@inline function _cubical_rank_slot(ranks::_CubicalSparseRanks, face)
+    offset = (face - 1) >>> 1
+    word = (offset >>> 6) + 1
+    lower = (UInt64(1) << (offset & 63)) - UInt64(1)
+    @inbounds return Int(ranks.offsets[word]) + count_ones(ranks.masks[word] & lower) + 1
+end
+
+@inline Base.getindex(ranks::_CubicalSparseRanks, i::Integer) = @inbounds ranks.ranks[i]
+@inline Base.setindex!(ranks::_CubicalSparseRanks, x, i::Integer) = @inbounds ranks.ranks[i] = x
+
+function _cubical_sparse_ranks(rows, cells)
+    masks = zeros(UInt64, cld(cells, 128))
+    @inbounds for face in rows
+        offset = (face - 1) >>> 1
+        masks[(offset >>> 6) + 1] |= UInt64(1) << (offset & 63)
+    end
+    count = 0
+    offsets = Vector{Int32}(undef, length(masks))
+    @inbounds for word in eachindex(masks)
+        offsets[word] = count
+        count += count_ones(masks[word])
+    end
+    return _CubicalSparseRanks(masks, offsets, Vector{Int32}(undef, count))
+end
+
 function _cubical_ranked_rows(filtration, dual, grades, ::Nothing)
     shape, limit = size(filtration.cubemap), threshold(filtration)
     ranks = zeros(Int32, cld(length(grades), 2))
@@ -391,6 +424,11 @@ function _cubical_forward_ranks!(ranks::Vector{Int32}, next_rank)
     return ranks
 end
 
+function _cubical_forward_ranks!(ranks::_CubicalSparseRanks, next_rank)
+    _cubical_forward_ranks!(ranks.ranks, next_rank)
+    return ranks
+end
+
 # Scratch ranks share the cubemap with live edge grades. Convert square
 # ranks on lookup instead of rewriting every word.
 _cubical_forward_ranks!(ranks, next_rank) = _CubicalForwardRanks(ranks, next_rank)
@@ -539,7 +577,7 @@ _cubical_tree_rows(filtration, dual, grades, keys) =
 
 function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalPackedKeys)
     rows = _cubical_ordered_squares(filtration, dual, grades, keys, nothing)
-    return rows, zeros(Int32, cld(length(grades), 2))
+    return rows, _cubical_sparse_ranks(rows, length(grades))
 end
 
 function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalRankKeys{true})
@@ -554,7 +592,7 @@ function _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
 end
 
 _cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalPackedKeys) =
-    _project_compact_cubical_rows!(rows, ranks, links, offsets, 0)
+    _project_compact_cubical_rows!(rows, ranks, links, offsets, min(length(columns), length(rows)))
 
 function _cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalRankKeys{true})
     return _project_compact_cubical_rows!(rows, ranks, links, offsets, min(length(columns), length(rows)))
@@ -595,7 +633,8 @@ end
 function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, dual, keys, levels, output)
     grades = vec(filtration.cubemap)
     reuse = keys isa _CubicalRankKeys{true}
-    R = reuse ? UInt32 : Int32
+    R = keys isa _CubicalPackedKeys ? _CubicalSparseRanks :
+        reuse ? Vector{UInt32} : Vector{Int32}
     parallel = _cubical_parallel_volume(filtration)
     width = reuse ? size(filtration.cubemap, 1) : nothing
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK
@@ -625,7 +664,7 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
             task = Threads.@spawn _cubical_tree_rows(filtration, dual, grades, keys)
             task, _cubical_sorted_columns(filtration, primal, dual, grades, keys)
         end
-        rows, ranks = fetch(rows_task)::Tuple{Vector{Int32},Vector{R}}
+        rows, ranks = fetch(rows_task)::Tuple{Vector{Int32},R}
     else
         plan = _cubical_sorted_columns(filtration, primal, dual, grades, keys)
         rows, ranks = _cubical_tree_rows(filtration, dual, grades, keys)

@@ -370,6 +370,25 @@ function _cubical_primal_buckets!(
     return intervals
 end
 
+@inline function _pair_cubical_primal_axis!(parent, forest, data, id, grade, root,
+                                          coordinate, width, stride, cell_stride)
+    @inbounds begin
+        before = id - stride
+        if coordinate > 1 && data[before] <= grade
+            parent[id] = before
+            _mark_cubical_pair!(forest, root - cell_stride)
+            return true
+        end
+        after = id + stride
+        if coordinate < width && data[after] < grade
+            parent[id] = after
+            _mark_cubical_pair!(forest, root + cell_stride)
+            return true
+        end
+    end
+    return false
+end
+
 function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
     data = vec(f.data)
     grades = vec(f.cubemap)
@@ -385,19 +404,13 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
 
     # Preserve the axis and sign order for the local zero pairs.
     @inbounds for z in 1:nz, y in 1:ny, x in 1:nx
-        c = (x, y, z)
         id = Int32(x + (y - 1) * nx + (z - 1) * strides[3])
-        data[id] <= limit || continue
+        grade = data[id]
+        grade <= limit || continue
         root = 2x - 1 + 2(y - 1) * sx + 2(z - 1) * cstrides[3]
-        for axis in 1:3, step in (-1, 1)
-            1 <= c[axis] + step <= shape[axis] || continue
-            v = id + Int32(step * strides[axis])
-            if _older_vertex(data, v, id)
-                parent[id] = v
-                _mark_cubical_pair!(forest, root + step * cstrides[axis])
-                break
-            end
-        end
+        _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, x, nx, Int32(1), 1) ||
+        _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, y, ny, Int32(nx), sx) ||
+        _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, z, nz, Int32(strides[3]), cstrides[3])
     end
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(parent) <= (typemax(UInt32) >>> 2)
@@ -667,6 +680,31 @@ function _cubical_dual_buckets!(
     return intervals
 end
 
+@inline function _pair_cubical_dual_axis!(parent, forest, grades, cube, id, grade, root,
+                                        coordinate, width, stride, cell_stride, exterior)
+    @inbounds begin
+        face = root - cell_stride
+        if cube[face] == grade
+            before = coordinate == 1 ? exterior : id - stride
+            if before == exterior || grades[before] > grade
+                parent[id] = before
+                _mark_cubical_pair!(forest, face)
+                return true
+            end
+        end
+        face = root + cell_stride
+        if cube[face] == grade
+            after = coordinate == width ? exterior : id + stride
+            if after == exterior || grades[after] >= grade
+                parent[id] = after
+                _mark_cubical_pair!(forest, face)
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
     wx, wy, wz = shape
     sx, sy, _ = size(f.cubemap)
@@ -683,20 +721,12 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     # Use linear strides in both scans. The packed face ordinal still
     # follows the top-cell traversal and the original directional order.
     @inbounds for z in 1:wz, y in 1:wy, x in 1:wx
-        c = (x, y, z)
         id = Int32(x + (y - 1) * wx + (z - 1) * dstride[3])
         root = 2x + (2y - 1) * sx + (2z - 1) * row
         g = grades[id]
-        for axis in 1:3, step in (-1, 1)
-            adjacent = c[axis] + step
-            v = 1 <= adjacent <= shape[axis] ? id + Int32(step * dstride[axis]) : exterior
-            face = root + step * cstride[axis]
-            if _older_dual(grades, exterior, v, id) && cube[face] == g
-                parent[id] = v
-                _mark_cubical_pair!(forest, face)
-                break
-            end
-        end
+        _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, x, wx, Int32(1), 1, exterior) ||
+        _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, y, wy, Int32(wx), sx, exterior) ||
+        _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, z, wz, Int32(dstride[3]), row, exterior)
     end
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(top) <= typemax(UInt32) >>> 4

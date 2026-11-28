@@ -500,6 +500,10 @@ end
             @test length(ranks) == cld(length(grades), 2)
             @test [ranks[PH._cubical_square_slot(id)] for id in rows] == 1:length(rows)
         end
+        rows, ranks = PH._cubical_tree_rows(f, dual, grades, keys)
+        @test rows == expected
+        @test length(ranks.ranks) == length(rows)
+        @test [PH._cubical_rank_slot(ranks, id) for id in sort(rows)] == 1:length(rows)
     end
 end
 
