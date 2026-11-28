@@ -32,6 +32,22 @@ struct _CubicalByteLevels{T}
     offset::T
 end
 
+# Keep cell IDs and exact grade ranks while the middle dimension is reduced.
+struct _CubicalForestPairs{D}
+    records::Vector{NTuple{4,UInt32}}
+end
+
+@inline function _push_cubical_forest_pair!(pairs, birth_cell, death_cell, b, d, cutoff, levels)
+    if iszero(cutoff)
+        (iszero(d) || b < d) || return nothing
+    else
+        death_grade = iszero(d) ? Inf : Float64(_cubical_decode_grade(levels, d))
+        death_grade - Float64(_cubical_decode_grade(levels, b)) > cutoff || return nothing
+    end
+    push!(pairs.records, (UInt32(birth_cell), UInt32(death_cell), b, d))
+    return nothing
+end
+
 Base.eltype(::_CubicalByteLevels{T}) where {T} = T
 
 _cubical_key_type(::Nothing) = UInt32
@@ -223,11 +239,17 @@ end
 @inline function _join_cubical_primal!(
     intervals, data, grades, parent, forest, grid, cells, u, v, root, cutoff, levels
 )
+    old, young = _older_vertex(data, u, v) ? (u, v) : (v, u)
+    @inbounds parent[young] = old
+    _mark_cubical_pair!(forest, root)
+    return _record_cubical_primal!(intervals, data, grades, grid, cells, young, root, cutoff, levels)
+end
+
+@inline function _record_cubical_primal!(
+    intervals, data, grades, grid, cells, young, root, cutoff, levels
+)
     G = isnothing(levels) ? eltype(data) : eltype(levels)
     @inbounds begin
-        old, young = _older_vertex(data, u, v) ? (u, v) : (v, u)
-        parent[young] = old
-        _mark_cubical_pair!(forest, root)
         !isnothing(levels) && data[young] == grades[root] && return nothing
         a_grade = _cubical_decode_grade(levels, data[young])
         b_grade = _cubical_decode_grade(levels, grades[root])
@@ -238,6 +260,12 @@ end
         push!(intervals, PersistenceInterval(b, e, (birth_simplex=bs, death_simplex=ds)))
     end
     return nothing
+end
+
+@inline function _record_cubical_primal!(
+    out::_CubicalForestPairs{0}, data, grades, grid, cells, young, root, cutoff, levels
+)
+    @inbounds return _push_cubical_forest_pair!(out, young, root, data[young], grades[root], cutoff, levels)
 end
 
 function _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cutoff, levels)
@@ -252,6 +280,15 @@ function _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cut
         push!(intervals,PersistenceInterval(Float64(b), Inf, (birth_simplex=bs, death_simplex=nothing)))
     end
     return intervals
+end
+
+function _append_cubical_primal_roots!(out::_CubicalForestPairs{0}, data, parent, grid, limit, cutoff, levels)
+    @inbounds for v in eachindex(parent)
+        grade = data[v]
+        parent[v] == v && grade <= limit || continue
+        _push_cubical_forest_pair!(out, v, 0, grade, UInt32(0), cutoff, levels)
+    end
+    return out
 end
 
 function _cubical_candidate_groups(scan::F, keys::_CubicalPackedKeys, ::Val{Descending}) where {F,Descending}
@@ -287,7 +324,7 @@ function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descen
 end
 
 function _cubical_primal_buckets!(
-    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels
+    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels, intervals
 )
     nx = size(f.data, 1)
     sx, sy, sz = size(f.cubemap)
@@ -319,7 +356,6 @@ function _cubical_primal_buckets!(
         end
     end
 
-    intervals = PersistenceInterval[]
     @inbounds for group in groups, code in group
         id = Int32(code >>> 2)
         axis = Int(code & UInt32(3)) + 1
@@ -334,7 +370,7 @@ function _cubical_primal_buckets!(
     return intervals
 end
 
-function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothing) where {T}
+function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
     data = vec(f.data)
     grades = vec(f.cubemap)
     grid = CartesianIndices(f.data)
@@ -366,7 +402,7 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(parent) <= (typemax(UInt32) >>> 2)
         intervals = _cubical_primal_buckets!(f, data, grades, parent, forest, grid, cells,
-            strides, cstrides, cutoff, keys, levels)
+            strides, cstrides, cutoff, keys, levels, intervals)
         return _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cutoff, levels)
     end
 
@@ -391,7 +427,6 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
     else
         sort!(edges)
     end
-    intervals = PersistenceInterval[]
     @inbounds for code in edges
         root = Int(_cubical_cell(keys, code))
         x, y, z = Tuple(cells[root])
@@ -545,6 +580,18 @@ end
     return nothing
 end
 
+@inline function _append_cubical_dual_interval!(
+    out::_CubicalForestPairs{2}, f::Cubical{3}, cutoff, cells, top, grades, young, face, grade, levels
+)
+    limit = threshold(f)
+    grade <= limit || return nothing
+    @inbounds death_grade = grades[young]
+    if death_grade > limit
+        return _push_cubical_forest_pair!(out, face, 0, grade, UInt32(0), cutoff, levels)
+    end
+    return _push_cubical_forest_pair!(out, face, young, grade, death_grade, cutoff, levels)
+end
+
 @inline function _push_linear_cubical_dual!(faces, face_grades, keys, grade, code)
     if isnothing(keys)
         push!(faces, UInt32(code))
@@ -568,7 +615,7 @@ end
 end
 
 function _cubical_dual_buckets!(
-    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels
+    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals
 )
     shape = size(top)
     wx, wy, wz = shape
@@ -603,7 +650,6 @@ function _cubical_dual_buckets!(
         end
     end
 
-    intervals = PersistenceInterval[]
     @inbounds for group in groups, code in group
         id = Int32(code >>> 4)
         axis = Int((code >>> 2) & UInt32(3)) + 1
@@ -621,7 +667,7 @@ function _cubical_dual_buckets!(
     return intervals
 end
 
-function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, levels=nothing) where {T}
+function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
     wx, wy, wz = shape
     sx, sy, _ = size(f.cubemap)
     row = sx * sy
@@ -655,7 +701,7 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(top) <= typemax(UInt32) >>> 4
         return _cubical_dual_buckets!(
-            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels
+            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals
         )
     end
 
@@ -693,7 +739,6 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     else
         sort!(faces)
     end
-    intervals = PersistenceInterval[]
     @inbounds for code in faces
         ordinal = _cubical_face_ordinal(keys, code)
         id, orientation = divrem(Int(ordinal) - 1, 6)
@@ -714,18 +759,20 @@ end
 _cubical_parallel_volume(f) = Threads.nthreads() > 1 && length(f.data) >= (1 << 19)
 
 function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, parallel,
-                           keys=nothing, levels=nothing)
+                           keys=nothing, levels=nothing,
+                           buffers=(PersistenceInterval[], PersistenceInterval[]))
+    intervals0, intervals2 = buffers
     h0() = isnothing(keys) ? _cubical_h0(f, cutoff, primal) :
-           _cubical_h0_linear(f, cutoff, primal, keys, levels)
+           _cubical_h0_linear(f, cutoff, primal, keys, levels, intervals0)
     h2() = isnothing(keys) ? _cubical_dual(f, dual_cutoff, dual) :
-           _cubical_dual_linear(f, dual_cutoff, dual, size(f.data) .- 1, keys, levels)
+           _cubical_dual_linear(f, dual_cutoff, dual, size(f.data) .- 1, keys, levels, intervals2)
     if parallel
         # The forests mark separate masks and both read the same grades.
         h0_task, top = @sync begin
             task = Threads.@spawn h0()
             task, h2()
         end
-        return fetch(h0_task)::Vector{PersistenceInterval}, top
+        return fetch(h0_task)::typeof(intervals0), top
     end
     return h0(), h2()
 end
@@ -736,14 +783,50 @@ _cubical_forest_diagram(filtration, field, dim, intervals, levels) =
 _cubical_forest_diagram(filtration, field, dim, intervals, levels::_CubicalByteLevels) =
     _cubical_diagram(filtration, field, dim, intervals, levels)
 
+function _cubical_persistence_order(pairs, levels)
+    durations = Vector{Float64}(undef, length(pairs))
+    @inbounds for i in eachindex(pairs)
+        _, _, b, d = pairs[i]
+        durations[i] = iszero(d) ? Inf : Float64(levels[d]) - Float64(levels[b])
+    end
+    return sortperm(durations)
+end
+
+function _cubical_forest_diagram(f::Cubical{3,T}, field, dim, pairs::_CubicalForestPairs{D}, levels::Vector) where {T,D}
+    shape = size(f.data)
+    vertices = CartesianIndices(shape)
+    cells = CartesianIndices(2 .* shape .- 1)
+    top = CartesianIndices(shape .- 1)
+    order = _cubical_persistence_order(pairs.records, levels)
+    intervals = Vector{PersistenceInterval}(undef, length(order))
+    @inbounds for i in eachindex(order)
+        b, d, birth_rank, death_rank = pairs.records[order[i]]
+        birth_cell = D == 0 ? 2 * vertices[b] - oneunit(CartesianIndex{3}) : cells[b]
+        birth_grade = levels[birth_rank]
+        bs = Cube{D,T,3}(birth_cell, birth_grade)
+        if iszero(d)
+            intervals[i] = PersistenceInterval(Float64(birth_grade), Inf, (birth_simplex=bs, death_simplex=nothing))
+        else
+            death_cell = D == 0 ? cells[d] : 2 * top[d]
+            death_grade = levels[death_rank]
+            ds = Cube{D+1,T,3}(death_cell, death_grade)
+            intervals[i] = PersistenceInterval(Float64(birth_grade), Float64(death_grade), (birth_simplex=bs, death_simplex=ds))
+        end
+    end
+    return PersistenceDiagram(intervals; threshold=Float64(threshold(f)), dim, field, filtration=f)
+end
+
 function _cubical_3d_diagrams(f, cutoff, verbose, field, dim_max, keys=nothing, levels=nothing, output=f)
     # The primal forest clears H₀ death edges. The dual forest clears
     # H₂ birth squares, including squares with deaths past the threshold.
     primal = falses(size(f.cubemap))
     dual = falses(size(f.cubemap))
     dual_cutoff = dim_max >= 2 ? cutoff : Inf
+    buffers = keys isa _CubicalRankKeys{true} ?
+        (_CubicalForestPairs{0}(NTuple{4,UInt32}[]), _CubicalForestPairs{2}(NTuple{4,UInt32}[])) :
+        (PersistenceInterval[], PersistenceInterval[])
     h0, h2 = _cubical_forests!(f, cutoff, dual_cutoff, primal, dual,
-        _cubical_parallel_volume(f), keys, levels)
+        _cubical_parallel_volume(f), keys, levels, buffers)
     middle_keys = isnothing(keys) ? _cubical_packed_keys(f) : keys
     h1 = _cubical_middle(f, cutoff, verbose, primal, dual; keys=middle_keys, levels, output)
     result = [_cubical_forest_diagram(output, field, 0, h0, levels), h1]

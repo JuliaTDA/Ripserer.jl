@@ -10,6 +10,13 @@
   reuse the working cubemap for the links and square ranks.
 * Store ordered square IDs in unused cubemap slots during large ranked
   reductions on one thread. Scan uncleared squares by bitset word.
+* Assign pivot slots only to active rows of large ranked cubical volumes.
+  Keep interval records compact during reduction and materialize located
+  intervals when the working arrays can be released. Use byte masks for
+  reduced tails when the compact tree uses four levels.
+* Sort the compact ranked pair records by persistence before constructing
+  located intervals. Retain H₁ grades with the pair records at zero cutoff
+  so interval construction can release the rank cubemap.
 * Add backward edge collapse and iterative collapse passes for exact flag
   persistence on moderate graphs. Jump to the next grade that invalidates the
   current dominator without sorting the common neighbors. Reuse component ranks

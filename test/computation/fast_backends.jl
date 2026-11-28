@@ -641,8 +641,7 @@ end
         data = T.(rand(rng, -23:47, shape...)) ./ T(7)
         ranks, levels = PH._rank_cubical_volume(data)
         saved = copy(ranks)
-        for limit in (UInt32(0), UInt32(39), UInt32(length(levels)))
-            cutoff = 0.125
+        for limit in (UInt32(0), UInt32(39), UInt32(length(levels))), cutoff in (0.0, 0.125)
             grade = iszero(limit) ? T(-Inf) : levels[limit]
             f = Cubical(ranks; threshold=limit)
             output = Cubical(data; threshold=grade)
@@ -669,8 +668,39 @@ end
                 f, cutoff, false, primal, dual, keys, levels, output,
                 grades, plan, rows, row_ranks, size(f.cubemap, 1)
             )
+            separate_links = PH._cubical_materialize_middle(separate_links, output, levels, size(f.cubemap))
             @test isequal(_simplex_signature(separate_links), _simplex_signature(expected))
             @test ranks == saved
+        end
+    end
+end
+
+@testset "Ranked cubical forest records preserve endpoints and locations" begin
+    rng = MersenneTwister(3819)
+    for T in (Float32, Float64)
+        volume = T.(rand(rng, -7:11, 11, 9, 13)) ./ T(6)
+        ranks, levels = PH._rank_cubical_volume(volume)
+        keys = PH._CubicalRankKeys{true}(length(levels), nothing)
+        for limit in (UInt32(8), UInt32(length(levels))), cutoff in (0.0, 0.125, Inf)
+            grid = Cubical(ranks; threshold=limit)
+            output = Cubical(volume; threshold=levels[limit])
+            primal = falses(size(grid.cubemap))
+            dual = copy(primal)
+            expected = PH._cubical_forests!(grid, cutoff, cutoff, primal, dual, false, keys, levels)
+            actual_primal = falses(size(grid.cubemap))
+            actual_dual = copy(actual_primal)
+            buffers = (PH._CubicalForestPairs{0}(NTuple{4,UInt32}[]),
+                       PH._CubicalForestPairs{2}(NTuple{4,UInt32}[]))
+            result = PH._cubical_forests!(grid, cutoff, cutoff, actual_primal, actual_dual,
+                true, keys, levels, buffers)
+            @test actual_primal == primal
+            @test actual_dual == dual
+            for (d, got, want) in zip((0, 2), result, expected)
+                actual = PH._cubical_forest_diagram(output, Mod{2}, d, got, levels)
+                reference = PH._cubical_forest_diagram(output, Mod{2}, d, want, levels)
+                @test isequal(_simplex_signature(actual), _simplex_signature(reference))
+                @test actual.filtration === output
+            end
         end
     end
 end

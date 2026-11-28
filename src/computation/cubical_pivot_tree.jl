@@ -373,37 +373,58 @@ end
 
 @inline _forward_cubical_rank(rank, next_rank) = iszero(rank) ? rank : next_rank - rank
 
-function _project_compact_cubical_rows!(rows, ranks, links, offsets)
+struct _CubicalForwardRanks{R}
+    ranks::R
+    next_rank::Int32
+end
+
+@inline _cubical_rank_slot(ranks::_CubicalForwardRanks, face) =
+    _cubical_rank_slot(ranks.ranks, face)
+
+@inline Base.getindex(ranks::_CubicalForwardRanks, slot) =
+    _forward_cubical_rank(Int32(ranks.ranks[slot]), ranks.next_rank)
+
+function _cubical_forward_ranks!(ranks::Vector{Int32}, next_rank)
+    @inbounds @simd for i in eachindex(ranks)
+        ranks[i] = _forward_cubical_rank(ranks[i], next_rank)
+    end
+    return ranks
+end
+
+# Scratch ranks share the cubemap with live edge grades. Convert square
+# ranks on lookup instead of rewriting every word.
+_cubical_forward_ranks!(ranks, next_rank) = _CubicalForwardRanks(ranks, next_rank)
+
+function _project_compact_cubical_rows!(rows, ranks, links, offsets, hint)
     supports = NTuple{3,Int32}[]
-    pivots = Int32[]
+    pivots = sizehint!(Int32[], hint)
     # Process the largest ranks first so redirects are available when read.
-    # Only retained rows receive new ranks and pivot slots. Reuse the suffix
-    # of the sorted ID buffer for these rows, keeping their original order.
-    destination = length(rows)
-    @inbounds for i in length(rows):-1:1
-        row = rows[i]
-        direction = links[row]
-        pivot = 0
-        if !iszero(direction)
-            first, second, third = _cubical_projected_support(ranks, links, offsets, row, direction)
-            if iszero(third) && (iszero(first) || iszero(second))
-                ranks[_cubical_square_slot(row)] = first | second
-                continue
+    # Retained rows reuse the suffix of the ID buffer in the same order.
+    destination = Ref(length(rows))
+    _foreach_ordered_cubical_row(rows) do _, row
+        @inbounds begin
+            slot = _cubical_rank_slot(ranks, row)
+            direction = links[row]
+            pivot = Int32(0)
+            if !iszero(direction)
+                first, second, third = _cubical_projected_support(ranks, links, offsets, row, direction)
+                if iszero(third) && (iszero(first) || iszero(second))
+                    ranks[slot] = first | second
+                    return nothing
+                end
+                push!(supports, (first, second, third))
+                pivot = -Int32(length(supports))
             end
-            push!(supports, (first, second, third))
-            pivot = -length(supports)
+            push!(pivots, pivot)
+            ranks[slot] = length(pivots)
+            rows[destination[]] = row
+            destination[] -= 1
         end
-        push!(pivots, pivot)
-        ranks[_cubical_square_slot(row)] = length(pivots)
-        rows[destination] = row
-        destination -= 1
     end
 
     # Reverse the temporary ranks for the reducer, leaving absent rows at 0.
     next_rank = Int32(length(pivots) + 1)
-    @inbounds @simd for i in eachindex(ranks)
-        ranks[i] = _forward_cubical_rank(ranks[i], next_rank)
-    end
+    forward = _cubical_forward_ranks!(ranks, next_rank)
     @inbounds for i in eachindex(supports)
         a, b, c = supports[i]
         supports[i] = (_forward_cubical_rank(a, next_rank),
@@ -411,7 +432,7 @@ function _project_compact_cubical_rows!(rows, ranks, links, offsets)
                        _forward_cubical_rank(c, next_rank))
     end
     reverse!(pivots)
-    return pivots, supports, destination
+    return pivots, supports, destination[], forward
 end
 
 @inline function _add_ranked_cubical_cofacets!(tree, edge, pivot, cofacets, offsets, ranks)
@@ -527,15 +548,51 @@ function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalRankKeys{tru
     return _cubical_ordered_squares(filtration, dual, grades, keys, nothing), grades
 end
 
-function _cubical_tree_pivots(rows, ranks, links, offsets, keys)
+function _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
     pivots = zeros(Int32, length(rows))
-    return pivots, _project_cubical_rows!(pivots, ranks, rows, links, offsets), 0
+    return pivots, _project_cubical_rows!(pivots, ranks, rows, links, offsets), 0, ranks
 end
 
-_cubical_tree_pivots(rows, ranks, links, offsets, ::_CubicalPackedKeys) =
-    _project_compact_cubical_rows!(rows, ranks, links, offsets)
+_cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalPackedKeys) =
+    _project_compact_cubical_rows!(rows, ranks, links, offsets, 0)
+
+function _cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalRankKeys{true})
+    return _project_compact_cubical_rows!(rows, ranks, links, offsets, min(length(columns), length(rows)))
+end
+
+struct _CubicalMiddlePairs
+    pairs::Vector{NTuple{4,UInt32}}
+end
+
+_cubical_materialize_middle(diagram::PersistenceDiagram, output, levels, shape) = diagram
+
+function _cubical_materialize_middle(result::_CubicalMiddlePairs, output, levels::Vector{T}, shape) where {T}
+    grid = CartesianIndices(shape)
+    pairs = result.pairs
+    order = _cubical_persistence_order(pairs, levels)
+    intervals = Vector{PersistenceInterval}(undef, length(pairs))
+    @inbounds for i in eachindex(order)
+        edge, death, b, d = pairs[order[i]]
+        grade = levels[b]
+        bs = Cube{1,T,3}(grid[Int(edge)], grade)
+        if iszero(death)
+            intervals[i] = PersistenceInterval(Float64(grade), Inf, (birth_simplex=bs, death_simplex=nothing))
+        else
+            death_grade = levels[d]
+            ds = Cube{2,T,3}(grid[Int(death)], death_grade)
+            intervals[i] = PersistenceInterval(Float64(grade), Float64(death_grade), (birth_simplex=bs, death_simplex=ds))
+        end
+    end
+    return PersistenceDiagram(intervals; threshold=Float64(threshold(output)), dim=1, field=Mod{2}, filtration=output)
+end
 
 function _cubical_middle_tree(filtration::Cubical{3,T}, cutoff, verbose, primal, dual, keys, levels=nothing, output=filtration) where {T}
+    shape = size(filtration.cubemap)
+    result = _cubical_middle_work(filtration, cutoff, verbose, primal, dual, keys, levels, output)
+    return _cubical_materialize_middle(result, output, levels, shape)
+end
+
+function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, dual, keys, levels, output)
     grades = vec(filtration.cubemap)
     reuse = keys isa _CubicalRankKeys{true}
     R = reuse ? UInt32 : Int32
@@ -589,26 +646,55 @@ function _reduce_cubical_middle_tree(
             filtration, cutoff, verbose, primal, dual, keys, _cubical_key_type(keys), levels, output
         )
     end
-    pivots, supports, row_offset = _cubical_tree_pivots(rows, ranks, links, offsets, keys)
+    pivots, supports, row_offset, ranks = _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
     if length(pivots) >= _CUBICAL_WIDE_PIVOT_TREE_LIMIT
         K = isnothing(keys) ? Int : _cubical_key_type(keys)
         return _cubical_middle(filtration, cutoff, verbose, primal, dual, keys, K, levels, output)
     end
     tree = _CubicalPivotTree(length(pivots))
+    # At zero cutoff, rank equality determines zero persistence. Collect
+    # cell IDs and exact ranks so the reducer can release its workspace before
+    # constructing intervals and their location metadata.
+    entries = keys isa _CubicalRankKeys{true} && iszero(cutoff) ?
+              NTuple{4,UInt32}[] : PersistenceInterval[]
     return _reduce_cubical_tree_columns!(
         tree, pivots, supports, row_offset, filtration, cutoff, verbose, keys, levels, output,
-        grades, columns, links, offsets, rows, ranks, width
+        grades, columns, links, offsets, rows, ranks, width, entries
     )
 end
 
+@inline function _record_cubical_middle!(
+    entries::Vector{PersistenceInterval}, grid, grades, edge, death, cutoff, levels, width
+)
+    return _cubical_middle_interval!(entries, grid, grades, edge, death, cutoff, levels, width)
+end
+
+@inline function _record_cubical_middle!(
+    entries::Vector{NTuple{4,UInt32}}, grid, grades, edge, death, cutoff, levels, width
+)
+    birth_grade = @inbounds grades[edge]
+    death_grade = iszero(death) ? UInt32(0) : _cubical_middle_death_grade(grades, death, width)
+    if birth_grade != death_grade
+        push!(entries, (UInt32(edge), UInt32(death), birth_grade, death_grade))
+    end
+    return nothing
+end
+
+_cubical_middle_result(entries::Vector{PersistenceInterval}, output, levels, grades, width) =
+    _cubical_diagram(output, Mod{2}, 1, entries, levels)
+
+_cubical_middle_result(entries::Vector{NTuple{4,UInt32}}, output, levels, grades, width) =
+    _CubicalMiddlePairs(entries)
+
 function _reduce_cubical_tree_columns!(
     tree, pivots, supports, row_offset, filtration, cutoff, verbose, keys, levels, output,
-    grades, columns, links, offsets, rows, ranks, width
+    grades, columns, links, offsets, rows, ranks, width, entries
 )
     tag = _cubical_tail_tag(tree)
     starts = Int[1]
-    reduced = keys isa _CubicalPackedKeys && tree isa _CubicalPivotTree{false} ? UInt32[] : Int32[]
-    intervals = PersistenceInterval[]
+    pack_tails = tree isa _CubicalPivotTree{false} &&
+                 keys isa Union{_CubicalPackedKeys,_CubicalRankKeys{true}}
+    reduced = pack_tails ? UInt32[] : Int32[]
     grid = CartesianIndices(filtration.cubemap)
     verbose && (progress = Progress(length(columns); desc="Computing cubical H₁ intervals... "))
     @inbounds for edge in columns
@@ -642,8 +728,8 @@ function _reduce_cubical_tree_columns!(
             pivots[pivot] = _store_cubical_tail!(reduced, starts, tree, pivot)
         end
         death = iszero(pivot) ? 0 : rows[row_offset + pivot]
-        _cubical_middle_interval!(intervals, grid, grades, edge, death, cutoff, levels, width)
+        _record_cubical_middle!(entries, grid, grades, edge, death, cutoff, levels, width)
         verbose && next!(progress)
     end
-    return _cubical_diagram(output, Mod{2}, 1, intervals, levels)
+    return _cubical_middle_result(entries, output, levels, grades, width)
 end
