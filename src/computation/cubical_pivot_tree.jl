@@ -572,15 +572,20 @@ function _cubical_sorted_columns(
     return _cubical_bucket_columns(columns, grades, keys), links, offsets
 end
 
-_cubical_tree_rows(filtration, dual, grades, keys) =
+_cubical_tree_rows(filtration, dual, grades, keys, ::Val=Val(false)) =
     _cubical_ranked_rows(filtration, dual, grades, keys)
 
-function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalPackedKeys)
+function _cubical_tree_rows(
+    filtration, dual, grades, keys::_CubicalPackedKeys, ::Val{Parallel}=Val(false)
+) where {Parallel}
     rows = _cubical_ordered_squares(filtration, dual, grades, keys, nothing)
-    return rows, _cubical_sparse_ranks(rows, length(grades))
+    # Direct rank lookups are faster when row preparation runs in parallel
+    # with column assembly.
+    ranks = Parallel ? zeros(Int32, cld(length(grades), 2)) : _cubical_sparse_ranks(rows, length(grades))
+    return rows, ranks
 end
 
-function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalRankKeys{true})
+function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalRankKeys{true}, ::Val=Val(false))
     # The rank cubemap belongs to the array backend. Its square grades
     # are dead once both the column assembly and row ordering have finished.
     return _cubical_ordered_squares(filtration, dual, grades, keys, nothing), grades
@@ -592,6 +597,9 @@ function _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
 end
 
 _cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalPackedKeys) =
+    _project_compact_cubical_rows!(rows, ranks, links, offsets, 0)
+
+_cubical_tree_pivots(rows, ranks::_CubicalSparseRanks, links, offsets, columns, ::_CubicalPackedKeys) =
     _project_compact_cubical_rows!(rows, ranks, links, offsets, min(length(columns), length(rows)))
 
 function _cubical_tree_pivots(rows, ranks, links, offsets, columns, ::_CubicalRankKeys{true})
@@ -633,8 +641,7 @@ end
 function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, dual, keys, levels, output)
     grades = vec(filtration.cubemap)
     reuse = keys isa _CubicalRankKeys{true}
-    R = keys isa _CubicalPackedKeys ? _CubicalSparseRanks :
-        reuse ? Vector{UInt32} : Vector{Int32}
+    R = reuse ? UInt32 : Int32
     parallel = _cubical_parallel_volume(filtration)
     width = reuse ? size(filtration.cubemap, 1) : nothing
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK
@@ -661,10 +668,10 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
         # Row ranks and column supports depend only on the immutable grades
         # and the completed forests. Project apparent pairs after both finish.
         rows_task, plan = @sync begin
-            task = Threads.@spawn _cubical_tree_rows(filtration, dual, grades, keys)
+            task = Threads.@spawn _cubical_tree_rows(filtration, dual, grades, keys, Val(true))
             task, _cubical_sorted_columns(filtration, primal, dual, grades, keys)
         end
-        rows, ranks = fetch(rows_task)::Tuple{Vector{Int32},R}
+        rows, ranks = fetch(rows_task)::Tuple{Vector{Int32},Vector{R}}
     else
         plan = _cubical_sorted_columns(filtration, primal, dual, grades, keys)
         rows, ranks = _cubical_tree_rows(filtration, dual, grades, keys)
