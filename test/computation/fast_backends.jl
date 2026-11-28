@@ -515,6 +515,8 @@ end
         tiny = nextfloat(zero(T))
         for values in (grades, [T(-floatmax(T)), grades..., floatmax(T)],
                        T[zero(T), tiny, 2tiny, tiny],
+                       T[1, 0, 1 / 255, 47 / 255, 1 / 255, 0],
+                       T[0, 1 / 255, nextfloat(T(1 / 255)), 47 / 255],
                        T[fill(T(0.5), 63)..., T(10)],
                        fill(T(0.5), 64))
             data = reshape(values, 1, 1, length(values))

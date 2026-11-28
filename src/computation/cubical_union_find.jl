@@ -97,9 +97,12 @@ function _cubical_packed_keys(
     return _CubicalPackedKeys{false}(shift, mask, lo)
 end
 
+@inline _cubical_normalized_byte_code(value) =
+    unsafe_trunc(UInt32, muladd(Float64(value), 255.0, 0.5))
+
 @inline function _cubical_normalized_byte(value::T) where {T}
     0 <= value <= 1 || return false
-    grade = unsafe_trunc(Int, muladd(Float64(value), 255.0, 0.5))
+    grade = _cubical_normalized_byte_code(value)
     return value == T(grade / 255)
 end
 
@@ -112,7 +115,7 @@ _cubical_cell(::Nothing, key) = key
 @inline _cubical_grade_key(::_CubicalPackedKeys{false}, grade::UInt8) = UInt32(grade)
 
 @inline _cubical_grade_key(::_CubicalPackedKeys{true}, grade) =
-    unsafe_trunc(UInt32, muladd(Float64(grade), 255.0, 0.5))
+    _cubical_normalized_byte_code(grade)
 
 @inline function _cubical_key(keys::_CubicalPackedKeys{N,K}, grades, cell) where {N,K}
     @inbounds grade = _cubical_grade_key(keys, grades[cell])
@@ -786,7 +789,8 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     return intervals
 end
 
-_cubical_parallel_volume(f) = Threads.nthreads() > 1 && length(f.data) >= (1 << 19)
+_cubical_parallel_volume(f::Cubical) = _cubical_parallel_volume(length(f.data))
+_cubical_parallel_volume(n::Integer) = Threads.nthreads() > 1 && n >= (1 << 19)
 
 function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, parallel,
                            keys=nothing, levels=nothing,
@@ -1034,10 +1038,37 @@ function _cubical_vertex_order(values, lo, hi)
     return _refine_cubical_float_words!(words, values, shift, Val(false), Val(false))
 end
 
+function _rank_normalized_cubical_volume(data::Array{T,3}) where {T}
+    codes = zeros(UInt32, 256)
+    @inbounds for value in data
+        code = _cubical_normalized_byte_code(value)
+        value == T(code / 255) && !isequal(value, -zero(T)) || return nothing
+        codes[code + 1] = 1
+    end
+
+    levels = Vector{T}(undef, sum(codes))
+    rank = 0
+    @inbounds for i in eachindex(codes)
+        iszero(codes[i]) && continue
+        rank += 1
+        levels[rank] = T((i - 1) / 255)
+        codes[i] = rank
+    end
+    ranks = similar(data, UInt32)
+    @inbounds for i in eachindex(data)
+        ranks[i] = codes[_cubical_normalized_byte_code(data[i]) + 1]
+    end
+    return ranks, levels
+end
+
 function _rank_cubical_volume(data::Array{T,3}) where {T}
     values = vec(data)
     lo, hi = extrema(values)
     lo == hi && return fill(UInt32(1), size(data)), T[lo]
+    if T <: Union{Float32,Float64} && 0 <= lo <= hi <= 1
+        normalized = _rank_normalized_cubical_volume(data)
+        normalized === nothing || return normalized
+    end
     order = _cubical_vertex_order(values, lo, hi)
     ranks = similar(data, UInt32)
     levels = similar(values)
@@ -1072,7 +1103,8 @@ function _try_ranked_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{
     all(x -> isfinite(x) && !isequal(x, -zero(T)), data) || return nothing
     level = T(get(kwargs, :threshold, Inf))
     isnan(level) && return nothing
-    reuse = length(data) >= (1 << 22) ? Val(true) : Val(false)
+    n = length(data)
+    reuse = Val(n >= (1 << 22) || (n >= 8192 && !_cubical_parallel_volume(n)))
     return _ranked_cubical(data, options, level, isempty(kwargs), reuse)
 end
 
