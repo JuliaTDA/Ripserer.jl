@@ -154,17 +154,34 @@ function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) 
         # The upper triangle grows with the column index. Split it by area
         # so each worker scans about half of the matrix entries.
         middle = Int(isqrt((Int64(n) * n) ÷ 2))
-        right_task, left = @sync begin
-            task = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (middle + 1):n)
-            task, _collect_backward_edge_keys(matrix, cutoff, 2:middle)
+        task = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (middle + 1):n, true)
+        left = try
+            _collect_backward_edge_keys(matrix, cutoff, 2:middle, true)
+        catch
+            # Join the reader before propagating an error from this task.
+            try
+                wait(task)
+            catch
+            end
+            rethrow()
         end
-        return _merge_backward_edge_keys(left, fetch(right_task)::Vector{UInt64})
+        return _merge_backward_edge_keys(left, fetch(task)::Vector{UInt64})
     end
     return _collect_backward_edge_keys(matrix, cutoff, 2:n)
 end
 
-function _collect_backward_edge_keys(matrix, cutoff, columns)
+function _collect_backward_edge_keys(matrix, cutoff, columns, reserve=false)
     keys = UInt64[]
+    if reserve
+        edge_count = 0
+        @inbounds for v in columns
+            @simd for u in 1:(v - 1)
+                weight = matrix[u, v]
+                edge_count += !iszero(weight) & !(weight > cutoff)
+            end
+        end
+        sizehint!(keys, edge_count)
+    end
     # Endpoint order (v, u) is the edge's simplex-index order. Store its
     # reverse along with the grade so the sort matches the simplex order on ties.
     @inbounds for v in columns, u in 1:(v - 1)
