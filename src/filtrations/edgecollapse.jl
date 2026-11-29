@@ -150,22 +150,18 @@ function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) 
     256 <= n <= typemax(UInt16) && I <: Union{Int32,Int64,Int128} || return nothing
     matrix = adjacency_matrix(filtration)
     cutoff = threshold(filtration)
-    if n >= 8192 && Threads.nthreads() > 1
+    if n >= 4096 && Threads.nthreads() > 1
         # The upper triangle grows with the column index. Split it by area
         # so each worker scans about half of the matrix entries.
         middle = Int(isqrt((Int64(n) * n) ÷ 2))
         task = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (middle + 1):n, true)
-        left = try
-            _collect_backward_edge_keys(matrix, cutoff, 2:middle, true)
-        catch
-            # Join the reader before propagating an error from this task.
-            try
-                wait(task)
-            catch
-            end
-            rethrow()
+        try
+            left = _collect_backward_edge_keys(matrix, cutoff, 2:middle, true)
+            return _merge_backward_edge_keys(left, fetch(task)::Vector{UInt64})
+        finally
+            # Join the reader before returning, including when collection fails.
+            istaskdone(task) || wait(task)
         end
-        return _merge_backward_edge_keys(left, fetch(task)::Vector{UInt64})
     end
     return _collect_backward_edge_keys(matrix, cutoff, 2:n)
 end
