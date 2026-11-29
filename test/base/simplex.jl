@@ -43,6 +43,18 @@ TDARipserer.simplex_type(::Type{FakeFiltrationWithThreshold}, D) = Simplex{D,Int
               binomial(3 - 1, 1)
     end
 
+    @testset "Vertex decoding at binomial boundaries" begin
+        limit = TDARipserer._FAST_SIMPLEX_ROOT_LIMIT
+        for I in (Int64, Int128), k in (3, 4)
+            boundary_indices = [binomial(n, k) for n in (k, 32, 4096, 16384, 40000)]
+            for base in (boundary_indices..., limit), offset in (-1, 0, 1)
+                i = I(base + offset + 1)
+                @test _vertices(i, Val(k)) == _vertices(BigInt(i), Val(k))
+                @test index(_vertices(i, Val(k))) === i
+            end
+        end
+    end
+
     @testset "_vertices" begin
         for i in 1:3:10, N in 1:5
             @test index(_vertices(i, Val(N))) == i

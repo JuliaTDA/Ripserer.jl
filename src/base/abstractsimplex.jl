@@ -63,7 +63,9 @@ end
 Use binary search to find index of first vertex in `(K - 1)`-dimensional simplex with index
 `index`.
 """
-function _first_vertex(index::I, ::Val{K}) where {I,K}
+_first_vertex(index, order::Val) = _search_first_vertex(index, order)
+
+function _search_first_vertex(index::I, ::Val{K}) where {I,K}
     lo = I(K - 1)
     if K < 3
         hi = I(K + 100)
@@ -88,6 +90,52 @@ function _first_vertex(index::I, ::Val{K}, hi::I, lo::I=I(K - 1)) where {I,K}
     end
     return lo
 end
+# Keep the exact binomial comparisons and their intermediate products in Int64.
+const _FAST_SIMPLEX_ROOT_LIMIT = Int64(1) << 57
+
+@inline function _simplex_root_estimate(index, ::Val{3})
+    iszero(index) && return Int64(2)
+    value = 6.0 * index
+    # Divide the binary64 exponent by three, preserving its bias of 1023.
+    seed = reinterpret(UInt64, value) ÷ 3 + (UInt64(682) << 52)
+    x = reinterpret(Float64, seed)
+    cube = x * x * x
+    # One Halley step and one Newton step leave only the exact integer correction.
+    x *= (cube + 2value) / (2cube + value)
+    x = (2x + value / (x * x)) / 3
+    return max(Int64(2), 1 + trunc(Int64, x))
+end
+
+@inline function _simplex_root_estimate(index, ::Val{4})
+    # Centering the four factors at v - 3/2 gives a quadratic in (v - 3/2)^2.
+    return trunc(Int64, 1.5 + sqrt(1.25 + sqrt(24.0 * index + 1.0)))
+end
+
+@inline function _checked_simplex_root(index::Int64, order)
+    vertex = _simplex_root_estimate(index, order)
+    while _binomial(vertex, order) > index
+        vertex -= 1
+    end
+    while _binomial(vertex + 1, order) <= index
+        vertex += 1
+    end
+    return vertex
+end
+
+@inline function _first_vertex(index::I, order::Union{Val{3},Val{4}}) where {I<:Union{Int64,Int128}}
+    if 0 <= index <= _FAST_SIMPLEX_ROOT_LIMIT
+        return I(_checked_simplex_root(Int64(index), order))
+    end
+    return _search_first_vertex(index, order)
+end
+
+@inline function _first_vertex(index::I, order::Val{3}, hi::I) where {I<:Union{Int64,Int128}}
+    if 0 <= index <= _FAST_SIMPLEX_ROOT_LIMIT
+        return min(I(_checked_simplex_root(Int64(index), order)), max(I(2), hi - one(I)))
+    end
+    return _first_vertex(index, order, hi, I(2))
+end
+
 function _first_vertex(index::I, ::Val{1}, ::I=I(0), ::I=I(0)) where {I}
     return index
 end
