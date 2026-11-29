@@ -186,18 +186,23 @@ function _check_distance_matrix(dist::Matrix{T}) where {T<:Union{Float32,Float64
 end
 
 const _RIPS_DISTANCE_TILE_SIZE = 16
+const _RIPS_DISTANCE_THREAD_COLUMNS = 32
 
 function _positive_symmetric_distances(dist, n)
     if n < 4096 || Threads.nthreads() == 1
         return _positive_symmetric_distance_tiles(dist, n, 1, n)
     end
+    columns = n < 8192 ? Val(_RIPS_DISTANCE_TILE_SIZE) : Val(_RIPS_DISTANCE_THREAD_COLUMNS)
+    return _parallel_positive_symmetric_distances(dist, n, columns)
+end
+
+function _parallel_positive_symmetric_distances(dist, n, columns::Val{ColumnTile}) where {ColumnTile}
     # Each column checks the upper triangle, so equal column counts would
     # leave most of the work to the worker handling later columns.
-    tile = _RIPS_DISTANCE_TILE_SIZE
-    middle = (isqrt(length(dist) ÷ 2) ÷ tile) * tile
+    middle = (isqrt(length(dist) ÷ 2) ÷ ColumnTile) * ColumnTile
     right_task, left = @sync begin
-        task = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, middle + 1, n)
-        task, _positive_symmetric_distance_tiles(dist, n, 1, middle)
+        task = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, middle + 1, n, columns)
+        task, _positive_symmetric_distance_tiles(dist, n, 1, middle, columns)
     end
     return (fetch(right_task)::Bool) & left
 end
@@ -205,19 +210,23 @@ end
 # With zero vertex births, each upper-triangular distance must be positive
 # and equal to its transpose. Accumulate failures across each tile so the
 # inner loop can run without an early exit for each pair.
-function _positive_symmetric_distance_tiles(dist, n, first_column, last_column)
-    tile = _RIPS_DISTANCE_TILE_SIZE
-    @inbounds for j_start in first_column:tile:last_column, i_start in 1:tile:j_start
-        i_end = min(i_start + tile - 1, n)
-        j_end = min(j_start + tile - 1, last_column)
-        valid = true
-        for j in j_start:j_end
-            @simd for i in i_start:min(i_end, j - 1)
-                weight = dist[i, j]
-                valid &= (weight > 0) & (weight == dist[j, i])
+function _positive_symmetric_distance_tiles(
+    dist, n, first_column, last_column, ::Val{ColumnTile}=Val(_RIPS_DISTANCE_TILE_SIZE)
+) where {ColumnTile}
+    row_tile = _RIPS_DISTANCE_TILE_SIZE
+    @inbounds for j_start in first_column:ColumnTile:last_column
+        j_end = min(j_start + ColumnTile - 1, last_column)
+        for i_start in 1:row_tile:(j_end - 1)
+            i_end = min(i_start + row_tile - 1, n)
+            valid = true
+            for j in j_start:j_end
+                @simd for i in i_start:min(i_end, j - 1)
+                    weight = dist[i, j]
+                    valid &= (weight > 0) & (weight == dist[j, i])
+                end
             end
+            valid || return false
         end
-        valid || return false
     end
     return true
 end

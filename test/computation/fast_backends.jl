@@ -1050,6 +1050,19 @@ end
 end
 
 @testset "Threaded dense distance validation preserves error order" begin
+    # Exercise the rectangular kernel with a partial tile after the split.
+    n = 65
+    distances = fill(2f0, n, n)
+    for i in 1:n
+        distances[i, i] = 0f0
+    end
+    @test PH._parallel_positive_symmetric_distances(distances, n, Val(32))
+    distances[n, n - 1] = 3f0
+    @test !PH._parallel_positive_symmetric_distances(distances, n, Val(32))
+    distances[n, n - 1] = 2f0
+    distances[32, 31] = 3f0
+    @test !PH._parallel_positive_symmetric_distances(distances, n, Val(32))
+
     for T in (Float32, Float64)
         n = 4097
         distances = fill(T(2), n, n)
