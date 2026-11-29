@@ -978,6 +978,26 @@ end
     end
 end
 
+@testset "Sparse backward frontier skips empty words" begin
+    frontier = zeros(UInt64, 64, 4096)
+    vertices = (1, 65, 130, 4096)
+    for u in vertices, v in vertices
+        frontier[PH._collapse_word(u), v] |= PH._collapse_bit(u)
+    end
+    occupied = zeros(UInt64, size(frontier, 2))
+    PH._summarize_frontier!(occupied, frontier)
+    @test occupied[65] == 0x8000000000000007
+    common = zeros(UInt64, size(frontier, 1))
+    @test PH._sparse_frontier_dominator!(frontier, occupied, common, 1, 65) == 130
+    @test common == frontier[:, 1] .& frontier[:, 65]
+
+    PH._erase_collapse_edge!(frontier, 130, 4096, occupied)
+    @test occupied[130] == 0x0000000000000007
+    @test occupied[4096] == 0x8000000000000003
+    @test PH._sparse_frontier_dominator!(frontier, occupied, common, 1, 65) == 0
+    @test common == frontier[:, 1] .& frontier[:, 65]
+end
+
 @testset "Later common neighbors across bitset words" begin
     adjacency = zeros(UInt64, 3, 130)
     ranks = fill(typemax(Int32), 130, 130)

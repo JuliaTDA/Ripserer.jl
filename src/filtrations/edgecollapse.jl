@@ -689,9 +689,65 @@ function _frontier_dominator!(frontier, common, u, v)
     return 0
 end
 
-@inline function _erase_collapse_edge!(graph, u, v)
-    @inbounds graph[_collapse_word(u), v] &= ~_collapse_bit(u)
-    @inbounds graph[_collapse_word(v), u] &= ~_collapse_bit(v)
+# Components whose neighborhood columns fit in 64 words can represent
+# their nonempty words as one additional bitset per vertex.
+function _summarize_frontier!(occupied, frontier)
+    @inbounds for vertex in eachindex(occupied)
+        words = zero(UInt64)
+        @simd for k in axes(frontier, 1)
+            words |= UInt64(!iszero(frontier[k, vertex])) << (k - 1)
+        end
+        occupied[vertex] = words
+    end
+    return nothing
+end
+
+function _sparse_frontier_dominator!(frontier, occupied, common, u, v)
+    fill!(common, 0)
+    @inbounds words = occupied[u] & occupied[v]
+    shared = zero(UInt64)
+    @inbounds while !iszero(words)
+        k = trailing_zeros(words) + 1
+        bits = frontier[k, u] & frontier[k, v]
+        common[k] = bits
+        !iszero(bits) && (shared |= words & -words)
+        words &= words - UInt64(1)
+    end
+    pending = shared
+    @inbounds while !iszero(pending)
+        k = trailing_zeros(pending) + 1
+        candidates = common[k]
+        k == _collapse_word(u) && (candidates &= ~_collapse_bit(u))
+        k == _collapse_word(v) && (candidates &= ~_collapse_bit(v))
+        while !iszero(candidates)
+            w = 64 * (k - 1) + trailing_zeros(candidates) + 1
+            _covers_sparse_frontier(frontier, common, shared, w) && return w
+            candidates &= candidates - UInt64(1)
+        end
+        pending &= pending - UInt64(1)
+    end
+    return 0
+end
+
+@inline function _covers_sparse_frontier(frontier, common, shared, vertex)
+    @inbounds while !iszero(shared)
+        k = trailing_zeros(shared) + 1
+        iszero(common[k] & ~frontier[k, vertex]) || return false
+        shared &= shared - UInt64(1)
+    end
+    return true
+end
+
+@inline function _erase_collapse_edge!(graph, u, v, occupied=nothing)
+    i, j = _collapse_word(u), _collapse_word(v)
+    @inbounds begin
+        left = graph[i, v] &= ~_collapse_bit(u)
+        right = graph[j, u] &= ~_collapse_bit(v)
+        if !isnothing(occupied)
+            iszero(left) && (occupied[v] &= ~_collapse_bit(i))
+            iszero(right) && (occupied[u] &= ~_collapse_bit(j))
+        end
+    end
     return nothing
 end
 
@@ -737,8 +793,9 @@ end
 # leaves the frontier immediately, while an unchanged edge stays through its
 # grade. The full adjacency and ranks still serve jumps to later grades.
 function _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                          order, verbose, arrival_cache, following=nothing)
+                          order, verbose, arrival_cache, occupied, following=nothing)
     copyto!(frontier, adjacency)
+    isnothing(occupied) || _summarize_frontier!(occupied, frontier)
     changed = false
     i = lastindex(order)
     verbose && (progbar = Progress(length(order); desc="Collapsing edges backward..."))
@@ -749,7 +806,8 @@ function _backward_sweep!(ranks, adjacency, frontier, common, future_words, acti
             edge = order[i]
             u, v = _backward_edge_vertices(edge)
             rank = initial
-            apex = _frontier_dominator!(frontier, common, u, v)
+            apex = isnothing(occupied) ? _frontier_dominator!(frontier, common, u, v) :
+                   _sparse_frontier_dominator!(frontier, occupied, common, u, v)
             if !iszero(apex)
                 failure, n_future =
                     _frontier_failure!(arrival_cache, adjacency, ranks, common, future_words,
@@ -772,11 +830,11 @@ function _backward_sweep!(ranks, adjacency, frontier, common, future_words, acti
             if i < firstindex(order) || _backward_order_rank(ranks, order[i]) != initial
                 for j in (i + 1):top
                     a, b = _backward_edge_vertices(order[j])
-                    _erase_collapse_edge!(frontier, a, b)
+                    _erase_collapse_edge!(frontier, a, b, occupied)
                 end
                 break
             end
-            rank == initial || _erase_collapse_edge!(frontier, u, v)
+            rank == initial || _erase_collapse_edge!(frontier, u, v, occupied)
         end
     end
     return changed
@@ -874,10 +932,13 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
     max(n, length(simplices)) < absent ||
         throw(OverflowError("backward edge collapse requires Int32 ranks and vertex IDs"))
     compact = _prefer_compact_backward_ranks(n, length(endpoints), parallel)
-    return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, Val(compact))
+    sparse_frontier = 2048 <= n <= 4096 && cld(length(endpoints), n) <= 16
+    occupied = sparse_frontier ? Vector{UInt64}(undef, n) : nothing
+    return _backward_component(n, simplices, endpoints, verbose, passes, vertex_births,
+                               Val(compact), occupied)
 end
 
-function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, ::Val{Compact}) where {Compact}
+function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, ::Val{Compact}, occupied=nothing) where {Compact}
     absent = typemax(Int32)
     adjacency = zeros(UInt64, cld(n, 64), n)
     @inbounds for v in 1:n
@@ -910,7 +971,7 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
     # read the ranks again only when their starting witness fails.
     arrival_cache = length(simplices) >= n * cld(n, 32) ? future : nothing
     changed = _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                               endpoints, verbose, arrival_cache)
+                               endpoints, verbose, arrival_cache, occupied)
     if changed && passes > 1
         # Every shift uses an existing grade, so later sweeps can keep the same
         # ranks and neighborhoods. Restore the simplex order among new ties.
@@ -924,7 +985,7 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
                     (ranks[u, v], -v, -u)
                 end)
                 _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                                 view(endpoints, order), verbose, arrival_cache) || break
+                                 view(endpoints, order), verbose, arrival_cache, occupied) || break
             end
         else
             keys = _surviving_backward_keys(endpoints, ranks)
@@ -933,7 +994,7 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
                 sort!(keys)
                 following = pass < passes ? pending : nothing
                 _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                                 keys, verbose, arrival_cache, following) || break
+                                 keys, verbose, arrival_cache, occupied, following) || break
                 pass == passes && break
                 empty!(keys)
                 keys, pending = pending, keys
