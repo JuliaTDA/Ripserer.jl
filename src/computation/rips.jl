@@ -5,6 +5,12 @@ struct _RipsApparentPairs{F}
     neighbors::Matrix{UInt64}
 end
 
+struct _SparseRipsApparentPairs{F}
+    filtration::F
+end
+
+const _TerminalRipsPairs = Union{_RipsApparentPairs,_SparseRipsApparentPairs}
+
 function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, parallel) where {I,T}
     parallel && return nothing
     n = nv(rips)
@@ -25,11 +31,13 @@ function _terminal_rips_pairs(
     n = nv(rips)
     # Moderate dense graphs amortize the temporary grade matrix. Sparse
     # graphs are cheaper to enumerate directly from their existing columns.
-    64 <= n <= 2048 && isbitstype(T) && sizeof(T) <= 8 || return nothing
+    64 <= n <= 16384 && isbitstype(T) && sizeof(T) <= 8 || return nothing
     adj = adjacency_matrix(rips)
-    nnz(adj) >= n * (8cld(n, 64) + 1) || return nothing
-    grades = Matrix(adj)
-    return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
+    if n <= 2048 && nnz(adj) >= n * (8cld(n, 64) + 1)
+        grades = Matrix(adj)
+        return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
+    end
+    return nnz(adj) >= 32n ? _SparseRipsApparentPairs(rips) : nothing
 end
 
 # Enumerate common neighbors in descending vertex order. The word
@@ -75,24 +83,47 @@ function _indexed_coboundary(pairs::_RipsApparentPairs, _, column)
     return (_indexed_cofacet(pairs.filtration, column, vs, w) for w in neighbors)
 end
 
-@inline function _has_equal_cofacet_above(pairs, vs, grade, lower)
+@inline function _has_equal_cofacet_above(pairs::_RipsApparentPairs, vs, grade, lower)
     for w in _CommonNeighbors(pairs.neighbors, vs, Int(lower))
         all(v -> pairs.filtration.adj[w, v] <= grade, vs) && return true
     end
     return false
 end
 
+_indexed_coboundary(::_SparseRipsApparentPairs, filtration, column) =
+    coboundary(filtration, column)
+
+@inline function _has_equal_cofacet_above(
+    pairs::_SparseRipsApparentPairs, vs::NTuple{N}, grade, lower
+) where {N}
+    adj = adjacency_matrix(pairs.filtration)
+    colptr, rows, weights = adj.colptr, rowvals(adj), nonzeros(adj)
+    @inbounds ends = SVector(ntuple(i -> colptr[vs[i]], Val(N)))
+    @inbounds ptrs = SVector(ntuple(i -> colptr[vs[i] + 1], Val(N)))
+    @inbounds while true
+        ptrs, _ = _next_common(ptrs, ends, rows, lower)
+        iszero(ptrs[1]) && return false
+        all(i -> weights[i] <= grade, ptrs) && return true
+    end
+end
+
+function columns_to_reduce(pairs::_SparseRipsApparentPairs, faces)
+    return Iterators.filter(columns_to_reduce(pairs.filtration, faces)) do column
+        return !_implicit_pair(pairs, column)
+    end
+end
+
 # Among equal-grade cofacets, adding the largest possible vertex gives the
 # oldest cofacet. If the new vertex exceeds every vertex of the column,
 # deleting it gives the youngest facet. The pair is therefore apparent.
-function _implicit_pair(pairs::_RipsApparentPairs, column)
+function _implicit_pair(pairs::_TerminalRipsPairs, column)
     vs = vertices(column)
     return _has_equal_cofacet_above(pairs, vs, birth(column), first(vs))
 end
 
 # The omitted column is its pivot's facet opposite the largest vertex. Check
 # both the grade and the absence of an older cofacet before using it over F₂.
-function _implicit_facet(pairs::_RipsApparentPairs, cofacet)
+function _implicit_facet(pairs::_TerminalRipsPairs, cofacet)
     vs = vertices(cofacet)
     face = Base.tail(vs)
     facet = unsafe_simplex(pairs.filtration, Val(dim(cofacet) - 1), face)

@@ -1354,3 +1354,29 @@ end
         end
     end
 end
+
+
+@testset "Sparse terminal apparent pairs retain ordered locations" begin
+    n = 257
+    D = zeros(Float32, n, n)
+    for u in 1:(n - 1)
+        D[u, u] = -mod(u, 3)
+        for v in (u + 1):n
+            min(v - u, n + u - v) <= 18 || continue
+            D[u, v] = D[v, u] = 1 + mod(u + 2v, 4)
+        end
+    end
+    f = Rips{Int128}(sparse(D); threshold=4f0)
+    collapsed = EdgeCollapsedRips{Int128,Float32}(f.adj, PH.threshold(f))
+    for input in (f, collapsed), dim_max in (1, 2)
+        @test PH._terminal_rips_pairs(input, false) isa PH._SparseRipsApparentPairs
+        ref = ripserer(input; dim_max, reps=true)
+        for alg in (:cohomology, :parallel_cohomology)
+            actual = ripserer(input; dim_max, alg, reps=0:(dim_max - 1))
+            @test _simplex_signature.(actual) == _simplex_signature.(ref)
+            @test all(d -> d.filtration === input, actual)
+            @test map(d -> representative.(d), actual[1:dim_max]) ==
+                map(d -> representative.(d), ref[1:dim_max])
+        end
+    end
+end
