@@ -1,4 +1,5 @@
 using TDARipserer
+using SparseArrays
 using Test
 
 include("../testdatasets.jl")
@@ -34,4 +35,33 @@ end
 
 @testset "Interface" begin
     test_filtration(EdgeCollapsedRips, projective_plane; modulus=3)
+end
+
+
+@testset "Large automatic forward collapse preserves the weighted graph" begin
+    for n in (4097, 8193)
+        stride = (n - 1) ÷ 16
+        rows = collect(1:n)
+        cols = copy(rows)
+        grades = Float32[-1 - mod(i, 3) for i in 1:n]
+        for first in 1:stride
+            ids = first:stride:(n - 1)
+            for v in ids, u in ids
+                u < v || continue
+                push!(rows, u, v)
+                push!(cols, v, u)
+                weight = 1f0 + mod(u + 2v, 4)
+                push!(grades, weight, weight)
+            end
+        end
+        D = sparse(rows, cols, grades, n, n)
+        for passes in (1, 3)
+            expected = EdgeCollapsedRips{Int32}(D; threshold=4f0, backend=:sparse, passes)
+            actual = EdgeCollapsedRips{Int32}(D; threshold=4f0, passes)
+            @test actual.adj.colptr == expected.adj.colptr
+            @test rowvals(actual.adj) == rowvals(expected.adj)
+            @test nonzeros(actual.adj) == nonzeros(expected.adj)
+            @test threshold(actual) == threshold(expected)
+        end
+    end
 end

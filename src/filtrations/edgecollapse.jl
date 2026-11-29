@@ -421,7 +421,11 @@ function _core_graph(filtration::Rips; verbose=false, backend=:auto, passes=1)
         return _backward_core_graph(filtration, simplices, endpoints, verbose, passes)
     elseif backend === :packed ||
             (backend === :auto && _prefer_packed_collapse(nv(filtration), length(simplices)))
-        return _packed_core_graph(filtration, simplices, endpoints, verbose)
+        return _packed_core_graph(births(filtration), simplices, endpoints, verbose)
+    elseif backend === :auto && !verbose && nv(filtration) > 8192 &&
+            length(endpoints) >= max(10000, nv(filtration))
+        collapsed = _component_packed_core_graph(births(filtration), simplices, endpoints)
+        isnothing(collapsed) || return collapsed
     end
     return _sparse_core_graph(filtration, simplices, endpoints, verbose)
 end
@@ -470,10 +474,10 @@ function _sparse_core_graph(filtration::Rips{<:Any,T}, simplices, endpoints, ver
         end
         verbose && next!(progbar)
     end
-    return _collapsed_adjacency(filtration, endpoints, retained, weights)
+    return _collapsed_adjacency(births(filtration), endpoints, retained, weights)
 end
 
-function _collapsed_adjacency(filtration::Rips{<:Any,T}, endpoints, retained, weights) where {T}
+function _collapsed_adjacency(vertex_births::AbstractVector{T}, endpoints, retained, weights) where {T}
     rows, cols, values = Int[], Int[], T[]
     for i in eachindex(retained)
         retained[i] || continue
@@ -482,18 +486,18 @@ function _collapsed_adjacency(filtration::Rips{<:Any,T}, endpoints, retained, we
         push!(cols, v, u)
         push!(values, weights[i], weights[i])
     end
-    for (v, value) in enumerate(births(filtration))
+    for (v, value) in enumerate(vertex_births)
         iszero(value) && continue
         push!(rows, v)
         push!(cols, v)
         push!(values, value)
     end
-    return sparse(rows, cols, values, nv(filtration), nv(filtration))
+    return sparse(rows, cols, values, length(vertex_births), length(vertex_births))
 end
 
-# Packed neighborhoods are used for moderate graphs with enough edges to
-# amortize copying the columns. Two matrices of 4096 vertices cost 4 MiB.
-_prefer_packed_collapse(n, m) = 32 <= n <= 4096 && m >= 4n
+# Packed neighborhoods amortize column copies on graphs with enough edges.
+# At 8192 vertices the two packed matrices together cost 16 MiB.
+_prefer_packed_collapse(n, m) = 32 <= n <= 8192 && m >= 4n
 
 struct _CollapseSweep
     adjacency::Matrix{UInt64}
@@ -598,8 +602,8 @@ end
     return j
 end
 
-function _packed_core_graph(filtration::Rips{<:Any,T}, simplices, endpoints, verbose) where {T}
-    state = _CollapseSweep(nv(filtration), length(simplices))
+function _packed_core_graph(vertex_births::AbstractVector{T}, simplices, endpoints, verbose) where {T}
+    state = _CollapseSweep(length(vertex_births), length(simplices))
     weights = Vector{T}(undef, length(simplices))
     verbose && (progbar = Progress(length(simplices); desc="Collapsing edges..."))
     @inbounds for (i, (u, v)) in enumerate(endpoints)
@@ -624,7 +628,7 @@ function _packed_core_graph(filtration::Rips{<:Any,T}, simplices, endpoints, ver
         end
         verbose && next!(progbar)
     end
-    return _collapsed_adjacency(filtration, endpoints, state.retained, weights)
+    return _collapsed_adjacency(vertex_births, endpoints, state.retained, weights)
 end
 
 # A witness must cover the whole current closed neighborhood. The bitset
@@ -1157,8 +1161,8 @@ function _collapse_components(n, endpoints)
         end
     end
     roots = [find_root!(sets, vertex) for vertex in 1:n]
-    # Only components with an edge require a rank matrix. Vertex-only
-    # components are kept by _collapsed_adjacency with their original births.
+    # Only components with an edge require a sweep. Isolated vertices keep
+    # their original births when the component graphs are joined.
     part_of_root = zeros(Int, n)
     counts = Int[]
     for edge in endpoints
@@ -1195,7 +1199,7 @@ function _collapse_components(n, endpoints)
     return groups, vertices, parts, local_ids
 end
 
-function _join_backward_components(vertex_births::AbstractVector{T}, vertices, parts, local_ids,
+function _join_collapsed_components(vertex_births::AbstractVector{T}, vertices, parts, local_ids,
                                    blocks) where {T}
     n = length(vertex_births)
     stored = sum(nnz, blocks; init=0)
@@ -1228,6 +1232,33 @@ function _join_backward_components(vertex_births::AbstractVector{T}, vertices, p
     end
     colptr[n + 1] = ptr
     return SparseMatrixCSC(n, n, colptr, rows, weights)
+end
+
+# A forward sweep only revisits edges incident to the affected vertices.
+# Each component can keep its original relative edge order and run separately.
+function _component_packed_core_graph(vertex_births::AbstractVector{T}, simplices, endpoints) where {T}
+    n = length(vertex_births)
+    groups, vertices, parts, local_ids = _collapse_components(n, endpoints)
+    sizes = length.(vertices)
+    maximum(sizes; init=0) <= 8192 || return nothing
+    # Both packed frontiers together have a 32 MiB aggregate word budget.
+    sum(s -> s * cld(s, 64), sizes) <= (1 << 21) || return nothing
+
+    function collapse_part(part)
+        edge_ids = groups[part]
+        ids = vertices[part]
+        local_edges = map(view(endpoints, edge_ids)) do (u, v)
+            (local_ids[u], local_ids[v])
+        end
+        return _packed_core_graph(view(vertex_births, ids), view(simplices, edge_ids),
+                                  local_edges, false)
+    end
+
+    results = Vector{SparseMatrixCSC{T,Int}}(undef, length(groups))
+    Threads.@threads for part in eachindex(groups)
+        results[part] = collapse_part(part)
+    end
+    return _join_collapsed_components(vertex_births, vertices, parts, local_ids, results)
 end
 
 function _backward_core_graph(filtration::Rips{I,T}, simplices, endpoints, verbose, passes) where {I,T}
@@ -1268,7 +1299,7 @@ function _backward_core_graph(filtration::Rips{I,T}, simplices, endpoints, verbo
             results[part] = collapse_part(part)
         end
     end
-    return _join_backward_components(vertex_births, vertices, parts, local_ids, results)
+    return _join_collapsed_components(vertex_births, vertices, parts, local_ids, results)
 end
 
 """
