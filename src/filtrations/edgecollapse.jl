@@ -874,6 +874,47 @@ function _surviving_backward_keys(endpoints, ranks)
     return keys
 end
 
+# Large dense tables store a symmetric tile once. Within a tile, consecutive
+# vertex IDs in either orientation reuse cache lines on the neighboring reads.
+const _BACKWARD_RANK_TILE_LOG2 = 5
+
+struct _TiledBackwardRanks
+    values::Vector{Int32}
+end
+
+function _TiledBackwardRanks(n::Int)
+    tiles = cld(n, 1 << _BACKWARD_RANK_TILE_LOG2)
+    tile_count = (tiles * (tiles + 1)) ÷ 2
+    return _TiledBackwardRanks(fill(typemax(Int32), tile_count << (2 * _BACKWARD_RANK_TILE_LOG2)))
+end
+
+@inline function _tiled_backward_rank_position(u, v)
+    shift = _BACKWARD_RANK_TILE_LOG2
+    row, column = minmax(Int(u) - 1, Int(v) - 1)
+    tile_row, tile_column = row >>> shift, column >>> shift
+    tile = ((tile_column * (tile_column + 1)) >>> 1) + tile_row
+    mask = (1 << shift) - 1
+    return (tile << (2 * shift)) + ((column & mask) << shift) + (row & mask) + 1
+end
+
+@inline function Base.getindex(ranks::_TiledBackwardRanks, u, v)
+    return @inbounds ranks.values[_tiled_backward_rank_position(u, v)]
+end
+
+@inline function Base.setindex!(ranks::_TiledBackwardRanks, rank, u, v)
+    return @inbounds ranks.values[_tiled_backward_rank_position(u, v)] = rank
+end
+
+@inline function _set_backward_edge_rank!(ranks, u, v, rank)
+    @inbounds ranks[u, v] = ranks[v, u] = rank
+    return nothing
+end
+
+@inline function _set_backward_edge_rank!(ranks::_TiledBackwardRanks, u, v, rank)
+    @inbounds ranks[u, v] = rank
+    return nothing
+end
+
 # A pending edge has kept its starting rank, which later sweeps already pack.
 @inline _backward_order_rank(ranks, key::UInt64) = (key >>> 32) % Int32
 @inline _backward_order_rank(ranks, edge) = @inbounds ranks[_backward_edge_vertices(edge)...]
@@ -882,7 +923,7 @@ end
 # leaves the frontier immediately, while an unchanged edge stays through its
 # grade. The full adjacency and ranks still serve jumps to later grades.
 function _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                          order, verbose, arrival_cache, occupied, following=nothing)
+                          order, verbose, arrival_cache, occupied, following=nothing, initial_grades=nothing)
     copyto!(frontier, adjacency)
     isnothing(occupied) || _summarize_frontier!(occupied, frontier)
     changed = false
@@ -890,7 +931,10 @@ function _backward_sweep!(ranks, adjacency, frontier, common, future_words, acti
     verbose && (progbar = Progress(length(order); desc="Collapsing edges backward..."))
     @inbounds while i >= firstindex(order)
         top = i
-        initial = _backward_order_rank(ranks, order[i])
+        # On the first sweep the immutable grade run already gives the rank
+        # of the last tied edge. Later sweeps carry their updated ranks.
+        initial = isnothing(initial_grades) ? _backward_order_rank(ranks, order[i]) : i % Int32
+        grade = isnothing(initial_grades) ? initial : _backward_edge_grade(initial_grades[i])
         while true
             edge = order[i]
             u, v = _backward_edge_vertices(edge)
@@ -905,18 +949,19 @@ function _backward_sweep!(ranks, adjacency, frontier, common, future_words, acti
                     _shift_edge!(adjacency, ranks, common, active, future, n_future, u, v, failure)
             end
             if iszero(rank)
-                ranks[u, v] = ranks[v, u] = typemax(Int32)
+                _set_backward_edge_rank!(ranks, u, v, typemax(Int32))
                 _erase_collapse_edge!(adjacency, u, v)
             else
                 if rank != initial
-                    ranks[u, v] = ranks[v, u] = rank
+                    _set_backward_edge_rank!(ranks, u, v, rank)
                 end
                 isnothing(following) || push!(following, _backward_edge_key(edge, rank))
             end
             changed |= rank != initial
             verbose && next!(progbar)
             i -= 1
-            if i < firstindex(order) || _backward_order_rank(ranks, order[i]) != initial
+            if i < firstindex(order) || (isnothing(initial_grades) ?
+                    _backward_order_rank(ranks, order[i]) : _backward_edge_grade(initial_grades[i])) != grade
                 for j in (i + 1):top
                     a, b = _backward_edge_vertices(order[j])
                     _erase_collapse_edge!(frontier, a, b, occupied)
@@ -1033,7 +1078,13 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
     @inbounds for v in 1:n
         adjacency[_collapse_word(v), v] = _collapse_bit(v)
     end
-    ranks = Compact ? _backward_compact_ranks(adjacency, endpoints) : fill(absent, n, n)
+    ranks = if Compact
+        _backward_compact_ranks(adjacency, endpoints)
+    elseif n > 4096
+        _TiledBackwardRanks(n)
+    else
+        fill(absent, n, n)
+    end
     @inbounds for v in 1:n
         ranks[v, v] = 0
     end
@@ -1045,7 +1096,7 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
         if _backward_edge_grade(simplices[i]) != _backward_edge_grade(simplices[last_same_grade])
             last_same_grade = i
         end
-        ranks[u, v] = ranks[v, u] = last_same_grade
+        _set_backward_edge_rank!(ranks, u, v, last_same_grade)
         if !Compact
             adjacency[_collapse_word(u), v] |= _collapse_bit(u)
             adjacency[_collapse_word(v), u] |= _collapse_bit(v)
@@ -1059,8 +1110,9 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
     # Caching every arrival pays off on dense components. Sparse components
     # read the ranks again only when their starting witness fails.
     arrival_cache = length(simplices) >= n * cld(n, 32) ? future : nothing
+    initial_grades = length(simplices) >= (1 << 20) ? simplices : nothing
     changed = _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
-                               endpoints, verbose, arrival_cache, occupied)
+                               endpoints, verbose, arrival_cache, occupied, nothing, initial_grades)
     if changed && passes > 1
         # Every shift uses an existing grade, so later sweeps can keep the same
         # ranks and neighborhoods. Restore the simplex order among new ties.

@@ -1112,6 +1112,40 @@ end
     end
 end
 
+@testset "Tiled ranks and immutable first-sweep grades" begin
+    n = 65
+    endpoints = [(u, v) for u in 1:n for v in (u + 1):min(u + 5, n)]
+    simplices = sort!([PH._pack_backward_graded_edge(Float32(1 + mod(u + v, 4)), u, v)
+                       for (u, v) in endpoints])
+    order = PH._PackedBackwardEndpoints(simplices)
+    absent = typemax(Int32)
+    function sweep(ranks, initial_grades)
+        adjacency = zeros(UInt64, cld(n, 64), n)
+        for v in 1:n
+            adjacency[PH._collapse_word(v), v] |= PH._collapse_bit(v)
+            ranks[v, v] = 0
+        end
+        last_tie = length(order)
+        for i in length(order):-1:1
+            u, v = PH._backward_edge_vertices(order[i])
+            if PH._backward_edge_grade(simplices[i]) != PH._backward_edge_grade(simplices[last_tie])
+                last_tie = i
+            end
+            PH._set_backward_edge_rank!(ranks, u, v, last_tie)
+            adjacency[PH._collapse_word(u), v] |= PH._collapse_bit(u)
+            adjacency[PH._collapse_word(v), u] |= PH._collapse_bit(v)
+        end
+        common = zeros(UInt64, size(adjacency, 1))
+        future = Vector{Tuple{Int32,Int32}}(undef, n)
+        changed = PH._backward_sweep!(ranks, adjacency, similar(adjacency), common, similar(common),
+            Int32[], future, order, false, future, nothing, nothing, initial_grades)
+        return changed, adjacency, [ranks[u, v] for u in 1:n, v in 1:n]
+    end
+    expected = sweep(fill(absent, n, n), nothing)
+    @test sweep(PH._TiledBackwardRanks(n), nothing) == expected
+    @test sweep(PH._TiledBackwardRanks(n), simplices) == expected
+end
+
 @testset "Dense distance input for edge collapse" begin
     D = Float64[-2 1 3 2
                 1 -1 2 3
