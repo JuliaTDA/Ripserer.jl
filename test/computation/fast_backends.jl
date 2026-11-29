@@ -897,6 +897,16 @@ end
     check_collapse(D, 2f0, 3, Int128)
 end
 
+@testset "Packed backward edge merges" begin
+    n = 1 << 20
+    left = collect(UInt64(1):UInt64(2):UInt64(n))
+    right = collect(UInt64(2):UInt64(2):UInt64(n))
+    @test PH._merge_backward_edge_keys(left, right) == UInt64(1):UInt64(n)
+    short = UInt64[0, n ÷ 2, n + 1]
+    long = collect(UInt64(1):UInt64(n))
+    @test PH._merge_backward_edge_keys(short, long) == sort!(vcat(short, long))
+end
+
 @testset "Backward sparse assembly preserves interleaved columns" begin
     adj = sparse([0 0 2 0 4 0
                   0 1 0 3 0 0

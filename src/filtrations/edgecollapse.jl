@@ -193,8 +193,33 @@ function _merge_backward_edge_keys(left, right)
     isempty(left) && return right
     isempty(right) && return left
     keys = Vector{UInt64}(undef, length(left) + length(right))
-    i, j, dest = 1, 1, 1
-    @inbounds while i <= length(left) && j <= length(right)
+    if length(keys) >= (1 << 20) && Threads.nthreads() > 1
+        if length(left) < length(right)
+            left, right = right, left
+        end
+        # Partition both sorted runs at the same key. Each worker writes
+        # a disjoint range of the final vector.
+        middle_left = cld(length(left), 2)
+        middle_right = searchsortedlast(right, left[middle_left])
+        task = Threads.@spawn _merge_backward_edge_keys!(
+            keys, middle_left + middle_right + 1, left, (middle_left + 1):length(left),
+            right, (middle_right + 1):length(right)
+        )
+        try
+            _merge_backward_edge_keys!(keys, 1, left, 1:middle_left, right, 1:middle_right)
+        finally
+            wait(task)
+        end
+    else
+        _merge_backward_edge_keys!(keys, 1, left, eachindex(left), right, eachindex(right))
+    end
+    return keys
+end
+
+function _merge_backward_edge_keys!(keys, dest, left, left_indices, right, right_indices)
+    i, i_end = first(left_indices), last(left_indices)
+    j, j_end = first(right_indices), last(right_indices)
+    @inbounds while i <= i_end && j <= j_end
         a, b = left[i], right[j]
         take_left = a < b
         keys[dest] = ifelse(take_left, a, b)
@@ -202,10 +227,10 @@ function _merge_backward_edge_keys(left, right)
         j += !take_left
         dest += 1
     end
-    remaining = length(left) - i + 1
+    remaining = i_end - i + 1
     copyto!(keys, dest, left, i, remaining)
-    copyto!(keys, dest + remaining, right, j, length(right) - j + 1)
-    return keys
+    copyto!(keys, dest + remaining, right, j, j_end - j + 1)
+    return nothing
 end
 
 function _core_graph(filtration::Rips; verbose=false, backend=:auto, passes=1)
