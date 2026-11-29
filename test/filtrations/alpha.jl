@@ -101,6 +101,37 @@ else
         @test old.nzval == packed.nzval
     end
 
+    @testset "Cartesian Alpha grades keep the Qhull simplices" begin
+        PH = TDARipserer
+        for exponent in (-18, 0, 7), scales in (SA[1.0,1.0,1.0], SA[1.0,2.0,8.0], SA[4.0,8.0,1.0])
+            step = ldexp.(scales, exponent)
+            points = [SA[x,y,z] .* step for x in -2:3 for y in 3:7 for z in -5:1]
+            shuffle!(MersenneTwister(6891), points)
+            result = Alpha(points; threshold=Inf)
+            triangulation = PH._alpha_triangulation(points)
+            for face in eachcol(triangulation)
+                sort!(face; rev=true)
+            end
+            expected = result.dicts
+            computed = [d == 1 ? copy(expected[d]) : empty(expected[d]) for d in 1:4]
+            @test PH._alpha_cartesian_grades!(computed, triangulation, points)
+            @test isequal(computed, expected)
+        end
+
+        points = [SA[x,y,z] .* 0.25 for x in 1:5 for y in 1:4 for z in 1:3]
+        irregular = [SA[p[1] + (p[1] > 1.0 ? 0.125 : 0.0), p[2], p[3]] for p in points]
+        @test PH._alpha_dyadic_grid(irregular) === nothing
+        @test PH._alpha_dyadic_grid(points[2:end]) === nothing
+        points[2] = points[1]
+        @test PH._alpha_dyadic_grid(points) === nothing
+
+        points = [SA[x,y,z] .* 0.25 for x in 1:5 for y in 1:4 for z in 1:3]
+        invalid = reshape(Int32[60,15,2,1], 4, 1)
+        dicts = [Dict{Int,Float64}() for _ in 0:3]
+        @test !PH._alpha_cartesian_grades!(dicts, invalid, points)
+        @test all(isempty, dicts)
+    end
+
     @testset "Complete Alpha Cartesian grid certificate" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]

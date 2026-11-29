@@ -337,7 +337,7 @@ function _alpha_walk_edges(visit, edges)
     return nothing
 end
 
-function _alpha_cartesian_ranks(points::Vector{SVector{D,T}}) where {D,T}
+function _alpha_cartesian_grid(points::Vector{SVector{D,T}}) where {D,T}
     n = length(points)
     axes = ntuple(_ -> Set{T}(), Val(D))
     for p in points
@@ -363,7 +363,12 @@ function _alpha_cartesian_ranks(points::Vector{SVector{D,T}}) where {D,T}
         occupied[slot] = true
         ranks[i] = SVector(rank)
     end
-    return ranks
+    return ranks, shape
+end
+
+function _alpha_cartesian_ranks(points)
+    grid = _alpha_cartesian_grid(points)
+    return grid === nothing ? nothing : first(grid)
 end
 
 function _alpha_cartesian_edge_grades!(edges, points, ranks)
@@ -426,6 +431,81 @@ end
     end
     return nothing
 end
+
+function _alpha_dyadic_grid(points)
+    grid = _alpha_cartesian_grid(points)
+    grid === nothing && return nothing
+    ranks, shape = grid
+    all(>(1), shape) || return nothing
+    lo = hi = first(points)
+    @inbounds for point in points
+        lo = min.(lo, point)
+        hi = max.(hi, point)
+    end
+    steps = (hi - lo) ./ (SVector(shape) .- 1)
+    finest, coarsest = extrema(steps)
+    # Keep local differences, circumcenters and the old exact predicate
+    # scaling within the binary64 and Int128 ranges.
+    0x1p-20 <= finest && coarsest <= 8finest || return nothing
+    all(step -> first(frexp(step)) == 0.5, steps) || return nothing
+    maximum(abs, lo) <= 0x1p18 && maximum(abs, hi) <= 0x1p18 || return nothing
+    all(isinteger, lo / finest) && maximum(abs, hi / finest) <= 0x1p17 &&
+        maximum(abs, lo / finest) <= 0x1p17 || return nothing
+    @inbounds for i in eachindex(points)
+        points[i] == lo + steps .* (ranks[i] .- 1) || return nothing
+    end
+    return ranks, steps
+end
+
+@inline function _alpha_corner_index(position, low)
+    x, y, z = position - low
+    return x | (y << 1) | (z << 2)
+end
+
+@inline function _alpha_cartesian_grade(grades, corners::NTuple{N}) where {N}
+    a = first(corners)
+    axes = mapreduce(b -> xor(a, b), |, Base.tail(corners))
+    return @inbounds grades[axes + 1]
+end
+
+function _alpha_cartesian_grades!(
+    dicts::Vector{Dict{I,Float64}}, triangulation, points::Vector{SVector{3,Float64}}
+) where {I}
+    size(triangulation, 1) == 4 || return false
+    grid = _alpha_dyadic_grid(points)
+    grid === nothing && return false
+    ranks, steps = grid
+    radii = ntuple(Val(8)) do index
+        mask = index - 1
+        offset = SVector(ntuple(d -> isodd(mask >>> (d - 1)) ? steps[d] : 0.0, Val(3)))
+        2 * sqrt(0.25 * sum(abs2, offset))
+    end
+    edges, triangles, tetrahedra = dicts[2], dicts[3], dicts[4]
+    # In a Cartesian Delaunay cell, every varying axis fixes the nearest
+    # common Voronoi point at that axis's midpoint. Retain Qhull's exact
+    # local simplices, including flat tetrahedra.
+    @inbounds for face in eachcol(triangulation)
+        simplex = NTuple{4,I}(face)
+        positions = ntuple(i -> ranks[simplex[i]], Val(4))
+        low = reduce((a, b) -> min.(a, b), positions)
+        high = reduce((a, b) -> max.(a, b), positions)
+        any(>(1), high - low) && return _alpha_discard_partial_grades!(edges, triangles, tetrahedra)
+        corners = map(position -> _alpha_corner_index(position, low), positions)
+        tetrahedra[index(simplex)] = _alpha_cartesian_grade(radii, corners)
+        for i in 1:4
+            vertices = TupleTools.deleteat(simplex, i)
+            local_corners = TupleTools.deleteat(corners, i)
+            get!(triangles, index(vertices), _alpha_cartesian_grade(radii, local_corners))
+            for j in (i + 1):4
+                grade = radii[(corners[i] ⊻ corners[j]) + 1]
+                get!(edges, index((simplex[i], simplex[j])), grade)
+            end
+        end
+    end
+    return true
+end
+
+_alpha_cartesian_grades!(dicts, triangulation, points) = false
 
 function _alpha_fused_grades!(
     dicts::Vector{Dict{I,Float64}}, triangulation, points::Vector{SVector{3,Float64}}
@@ -649,8 +729,9 @@ function alpha_simplices(points, threshold, verbose, ::Type{I}) where {I}
     for i in 1:length(points)
         dicts[1][i] = 0.0
     end
-    if !verbose && length(points) >= 8192 && _alpha_fused_grades!(dicts, triangulation, geometry)
-        return dicts
+    if !verbose && length(points) >= 8192
+        _alpha_cartesian_grades!(dicts, triangulation, geometry) && return dicts
+        _alpha_fused_grades!(dicts, triangulation, geometry) && return dicts
     end
     _alpha_build_grades!(dicts, triangulation, geometry, verbose)
     if verbose
