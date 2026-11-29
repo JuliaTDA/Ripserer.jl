@@ -1032,6 +1032,25 @@ end
     @test_throws ArgumentError("zero edges in input matrix") Rips(invalid)
 end
 
+@testset "Threaded dense distance validation preserves error order" begin
+    for T in (Float32, Float64)
+        n = 4097
+        distances = fill(T(2), n, n)
+        for i in 1:n
+            distances[i, i] = -zero(T)
+        end
+        distances[1, n] = distances[n, 1] = T(Inf)
+        @test isnothing(PH._check_distance_matrix(distances))
+
+        # The earlier invalid pair by row order is in the later column range.
+        distances[n, 1] = zero(T)
+        distances[3, 2] = -one(T)
+        @test_throws ArgumentError("zero edges in input matrix") PH._check_distance_matrix(distances)
+        distances[n, 1] = T(Inf)
+        @test_throws ArgumentError("edges with birth value lower than vertex births in input matrix") PH._check_distance_matrix(distances)
+    end
+end
+
 @testset "Dense H₀ spanning forest" begin
     D = [-3 -2 -2  5  5  5
          -2 -2 -2  5  5  5

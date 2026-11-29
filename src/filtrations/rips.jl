@@ -185,14 +185,31 @@ function _check_distance_matrix(dist::Matrix{T}) where {T<:Union{Float32,Float64
     return nothing
 end
 
+const _RIPS_DISTANCE_TILE_SIZE = 16
+
+function _positive_symmetric_distances(dist, n)
+    if n < 4096 || Threads.nthreads() == 1
+        return _positive_symmetric_distance_tiles(dist, n, 1, n)
+    end
+    # Each column checks the upper triangle, so equal column counts would
+    # leave most of the work to the worker handling later columns.
+    tile = _RIPS_DISTANCE_TILE_SIZE
+    middle = (isqrt(length(dist) ÷ 2) ÷ tile) * tile
+    right_task, left = @sync begin
+        task = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, middle + 1, n)
+        task, _positive_symmetric_distance_tiles(dist, n, 1, middle)
+    end
+    return (fetch(right_task)::Bool) & left
+end
+
 # With zero vertex births, each upper-triangular distance must be positive
 # and equal to its transpose. Accumulate failures across each tile so the
 # inner loop can run without an early exit for each pair.
-function _positive_symmetric_distances(dist, n)
-    tile = 16
-    @inbounds for j_start in 1:tile:n, i_start in 1:tile:j_start
+function _positive_symmetric_distance_tiles(dist, n, first_column, last_column)
+    tile = _RIPS_DISTANCE_TILE_SIZE
+    @inbounds for j_start in first_column:tile:last_column, i_start in 1:tile:j_start
         i_end = min(i_start + tile - 1, n)
-        j_end = min(j_start + tile - 1, n)
+        j_end = min(j_start + tile - 1, last_column)
         valid = true
         for j in j_start:j_end
             @simd for i in i_start:min(i_end, j - 1)
