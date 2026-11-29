@@ -55,6 +55,24 @@ Quadrilateral faces have a direct diagonal formula. Equal distances use the exis
 cohomology reducer on integer distance ranks for simultaneous simplex insertions.
 Arbitrary-precision arithmetic costs depend on the input numbers' bit lengths.
 
+For the general implicit-distance backend, select it explicitly:
+
+```julia
+planar_rips_h1(points; backend=:subquadratic, squared=true)
+```
+
+This mode builds the relative-neighborhood graph using blocks of radial distance
+orders and empty-lune queries. On large faces it tests the Rips shadow on grid lines
+and searches implicit distance rows for the first filling grade. It handles tied
+distances by a small exact perturbation of the integer lattice and maps the resulting
+intervals back to the original grades. It also handles walks that traverse a bridge
+twice. The global distance matrix is unnecessary.
+
+For n distinct sites the general bound after exact lattice normalization is
+O(n^(2−1/384) log^15(2+n)) arithmetic and comparison operations. Rational bit
+complexity and Julia wall time depend on coordinate representation. The large
+constants in the geometric construction make `backend=:auto` the practical default.
+
 ## Planar edge events
 
 ```@docs

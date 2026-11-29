@@ -10,7 +10,7 @@ function _planar_lattice(input)
         push!(coordinates, (Rational{BigInt}(p[1]), Rational{BigInt}(p[2])))
     end
     isempty(coordinates) && return Tuple{Int64,Int64}[], big(1)
-    sort!(coordinates)
+    sort!(coordinates; alg=Base.Sort.MergeSort)
     distinct = 1
     for i in 2:length(coordinates)
         if coordinates[i] != coordinates[distinct]
@@ -279,7 +279,7 @@ function _planar_general_pairs(points)
 end
 
 """
-    planar_rips_h1(points; squared=false)
+    planar_rips_h1(points; squared=false, backend=:auto)
 
 Compute all positive-length Euclidean diameter-Rips H₁ intervals over F₂ for finite
 two-dimensional points. Pass a vector of tuples or vectors of integer, rational or
@@ -298,13 +298,23 @@ For other clouds with distinct interpoint lengths it computes the relative-neigh
 fills each bounded face using its incident sites, then pairs intervals in the dual
 tree. Equal lengths use ordinary Rips reduction on exact integer distance ranks.
 These general paths sort all pair lengths and use quadratic global storage.
+
+Pass `backend=:subquadratic` to select the deterministic implicit-distance, grid-shadow
+backend on any cloud. It handles ties by exact rank refinement and returns the same
+positive intervals. Its worst-case arithmetic-operation count is truly subquadratic,
+with large constants. The default favors the practical algorithms above.
 """
-function planar_rips_h1(input::AbstractVector; squared::Bool=false)
+function planar_rips_h1(input::AbstractVector; squared::Bool=false, backend::Symbol=:auto)
+    backend in (:auto, :subquadratic) || throw(ArgumentError("unknown planar H₁ backend"))
     points, scale = _planar_lattice(input)
     result = Tuple{Rational{BigInt},Rational{BigInt}}[]
     if length(points) >= 4
-        pairs = _planar_convex_pairs(points)
-        isnothing(pairs) && (pairs = _planar_general_pairs(points))
+        pairs = if backend === :subquadratic
+            _planar_subquadratic_pairs(points)
+        else
+            convex = _planar_convex_pairs(points)
+            isnothing(convex) ? _planar_general_pairs(points) : convex
+        end
         denominator2 = scale^2
         for (a, b) in pairs
             push!(result, (big(a)//denominator2, big(b)//denominator2))
@@ -322,6 +332,9 @@ function planar_rips_h1(input::AbstractVector; squared::Bool=false)
         push!(intervals, PersistenceInterval(x, y))
     end
     return PersistenceDiagram(
-        sort!(intervals; by=persistence); dim=1, field=Mod{2}, threshold=Inf
+        sort!(intervals; by=persistence, alg=Base.Sort.MergeSort);
+        dim=1,
+        field=Mod{2},
+        threshold=Inf,
     )
 end

@@ -1,0 +1,372 @@
+const _ShadowQ = Rational{BigInt}
+const _ShadowSpan = Tuple{_ShadowQ,_ShadowQ}
+
+function _planar_root_size(n, degree)
+    b = 1
+    while big(b)^degree < n
+        b += 1
+    end
+    return b
+end
+
+# Small rational displacement realizing a strict order that refines every true
+# squared distance, including ties. The original edge labels recover the endpoints.
+# Differences of the marks recover both i-j and i+j. The expansion of a
+# perturbed squared distance compares original grade, linear correction, then
+# squared mark difference; the latter is unique to the unordered pair.
+function _planar_refine(points)
+    n = big(length(points))
+    marks = [(2n^2 + 1) * i + big(i)^2 for i in eachindex(points)]
+    span = maximum(p -> max(p...), points)
+    scale = 16 * (big(span) + 1) * (last(marks) + 1)^2
+    return [(scale * p[1] + marks[i], scale * p[2]) for (i, p) in enumerate(points)]
+end
+
+# Shift grid lines off every site and return each site’s lower grid-line index.
+function _planar_grid_axis(values, mesh)
+    low, high = extrema(values)
+    plain = [low]
+    while last(plain) <= high
+        push!(plain, last(plain) + mesh)
+    end
+    gap = mesh
+    for x in values
+        residue = x - plain[searchsortedlast(plain, x)]
+        0 < residue < gap && (gap = residue)
+    end
+    origin = low - mesh + gap / 2
+    lines = [origin]
+    while last(lines) <= high
+        push!(lines, last(lines) + mesh)
+    end
+    return lines, [searchsortedlast(lines, x) for x in values]
+end
+
+@inline function _planar_line_crossing(p, q, line)
+    return p[2] + (line - p[1]) * (q[2] - p[2]) / (q[1] - p[1])
+end
+
+function _planar_odd_sections(crossings)
+    sort!(crossings; alg=Base.Sort.MergeSort)
+    toggles = _ShadowQ[]
+    i = 1
+    while i <= length(crossings)
+        j = i + 1
+        while j <= length(crossings) && crossings[j] == crossings[i]
+            j += 1
+        end
+        isodd(j - i) && push!(toggles, crossings[i])
+        i = j
+    end
+    return [(toggles[k], toggles[k + 1]) for k in 1:2:length(toggles)]
+end
+
+function _planar_update_span!(out, i, lo, hi)
+    old = out[i]
+    out[i] = isnothing(old) ? (lo, hi) : (min(old[1], lo), max(old[2], hi))
+    return nothing
+end
+
+function _planar_prefix_crossing(points, p, hull, line)
+    slope(i) = (points[i][2] - p[2]) / (points[i][1] - p[1])
+    low, high = hull.lower, hull.upper
+    k = _PlanarOrder.first_failure(length(low) - 1, j -> slope(low[j + 1]) < slope(low[j]))
+    j = _PlanarOrder.first_failure(
+        length(high) - 1, k -> slope(high[k + 1]) > slope(high[k])
+    )
+    return p[2] + (line - p[1]) * slope(low[k]), p[2] + (line - p[1]) * slope(high[j])
+end
+
+function _planar_group_spans(points, apices, targets, line, t, side)
+    out = Vector{Union{Nothing,_ShadowSpan}}(nothing, length(apices))
+    if min(length(apices), length(targets)) <= 24
+        for (k, i) in enumerate(apices), j in targets
+            if _planar_dist2(points[i], points[j]) <= t
+                v = _planar_line_crossing(points[i], points[j], line)
+                _planar_update_span!(out, k, v, v)
+            end
+        end
+        return out
+    end
+    # Reflect so that all targets are strictly right of all apices. On the two
+    # monotone hull chains the slopes from an apex attain single-sided extrema.
+    coordinates = [
+        (side * points[i][1], points[i][2]) for i in Iterators.flatten((apices, targets))
+    ]
+    a = length(apices)
+    b = _planar_root_size(length(coordinates), 8)
+    for k in (a + 1):b:length(coordinates)
+        rows, lookup = _PlanarOrder.block_rows(
+            coordinates, collect(k:min(k + b - 1, length(coordinates)))
+        )
+        for i in 1:a
+            row = rows[lookup[i]]
+            h =
+                _PlanarOrder.first_failure(
+                    length(row.order),
+                    j -> _planar_dist2(coordinates[i], coordinates[row.order[j]]) <= t,
+                ) - 1
+            if h > 0
+                lo, hi = _planar_prefix_crossing(
+                    coordinates, coordinates[i], row.hulls[h], side * line
+                )
+                _planar_update_span!(out, i, lo, hi)
+            end
+        end
+    end
+    return out
+end
+
+function _planar_bridge_apices(points, apices, red, blue, radius_squared)
+    apex_count, red_count = length(apices), length(red)
+    total = apex_count + red_count + length(blue)
+    if total <= 24
+        return [
+            i for i in eachindex(apices) if any(
+                _planar_dist2(points[apices[i]], points[j]) <= radius_squared &&
+                    _planar_dist2(points[apices[i]], points[k]) <= radius_squared &&
+                    _planar_dist2(points[j], points[k]) <= radius_squared for j in red for
+                k in blue
+            )
+        ]
+    end
+    block_size = _planar_root_size(total, 16)
+    divisor = _planar_root_size(block_size, 24)
+    coordinates = [points[i] for i in Iterators.flatten((apices, red, blue))]
+    return _PlanarTriangles.marked_triangles(
+        coordinates,
+        collect(1:apex_count),
+        collect((apex_count + 1):(apex_count + red_count)),
+        collect((apex_count + red_count + 1):total),
+        radius_squared,
+        block_size,
+        divisor,
+    )
+end
+
+# Add crossings from single clique cells and spans joined by a bridging triangle.
+function _planar_section_group!(shadow, points, source, neighbors, side, line, t)
+    apices = filter(i -> side * (points[i][1] - line) < 0, source)
+    isempty(apices) && return nothing
+    groups = Vector{Int}[]
+    spans = Vector{Union{Nothing,_ShadowSpan}}[]
+    for candidates in neighbors
+        targets = filter(i -> side * (points[i][1] - line) > 0, candidates)
+        isempty(targets) && continue
+        row = _planar_group_spans(points, apices, targets, line, t, side)
+        all(isnothing, row) && continue
+        for v in row
+            isnothing(v) || push!(shadow, v)
+        end
+        for (j, others) in enumerate(groups)
+            for k in _planar_bridge_apices(points, apices, others, targets, t)
+                left, right = spans[j][k], row[k]
+                push!(shadow, (min(left[1], right[1]), max(left[2], right[2])))
+            end
+        end
+        push!(groups, targets)
+        push!(spans, row)
+    end
+    return nothing
+end
+
+function _planar_covers(desired, shadow)
+    isempty(shadow) && return isempty(desired)
+    sort!(shadow; alg=Base.Sort.MergeSort)
+    merged = _ShadowSpan[]
+    for (a, b) in shadow
+        if !isempty(merged) && a <= merged[end][2]
+            merged[end] = (merged[end][1], max(merged[end][2], b))
+        else
+            push!(merged, (a, b))
+        end
+    end
+    j = 1
+    for (a, b) in desired
+        while j <= length(merged) && merged[j][2] < a
+            j += 1
+        end
+        if j > length(merged) || merged[j][1] > a || merged[j][2] < b
+            return false
+        end
+    end
+    return true
+end
+
+function _planar_shadow_axis(points, walk, t, mesh)
+    lines, xindex = _planar_grid_axis(first.(points), mesh)
+    _, yindex = _planar_grid_axis(last.(points), mesh)
+    crossings = [_ShadowQ[] for _ in lines]
+    for k in eachindex(walk)
+        u, v = walk[k], walk[mod1(k + 1, length(walk))]
+        a, b = minmax(xindex[u], xindex[v])
+        for i in (a + 1):b
+            push!(crossings[i], _planar_line_crossing(points[u], points[v], lines[i]))
+        end
+    end
+    wanted = _planar_odd_sections.(crossings)
+    # Coarse cells consist of 16 by 16 fine-grid squares. Keep only occupied
+    # cells and their O(1) nearby lines, never the product of all grid dimensions.
+    keys = [((x - 1) ÷ 16, (y - 1) ÷ 16) for (x, y) in zip(xindex, yindex)]
+    sorted = sortperm(keys; alg=Base.Sort.MergeSort)
+    occupied = Tuple{Int,Int}[]
+    members = Vector{Int}[]
+    for i in sorted
+        if isempty(occupied) || keys[i] != last(occupied)
+            push!(occupied, keys[i])
+            push!(members, Int[])
+        end
+        push!(last(members), i)
+    end
+    nearby = Vector{Vector{Int}}[]
+    cells_at_line = [Int[] for _ in lines]
+    for (k, (x, y)) in enumerate(occupied)
+        groups = Vector{Int}[]
+        for dx in -4:4, dy in -4:4
+            neighbor = (x + dx, y + dy)
+            j = searchsortedfirst(occupied, neighbor)
+            j <= length(occupied) && occupied[j] == neighbor && push!(groups, members[j])
+        end
+        push!(nearby, groups)
+        for j in max(1, 16 * (x - 4)):min(length(lines), 16 * (x + 5) + 1)
+            isempty(wanted[j]) || push!(cells_at_line[j], k)
+        end
+    end
+    for j in eachindex(lines)
+        isempty(wanted[j]) && continue
+        shadow = _ShadowSpan[]
+        for k in cells_at_line[j], side in (1, -1)
+            _planar_section_group!(shadow, points, members[k], nearby[k], side, lines[j], t)
+        end
+        _planar_covers(wanted[j], shadow) || return false
+    end
+    return true
+end
+
+# A bounded hole has circumradius at least (sqrt(2)-1)/(8sqrt(3)) in
+# diameter-threshold units (Chambers, Erickson and Worah, Theorem 5.2).
+# Our mesh is between s/(32sqrt(2)) and s/32, taken from a pivot edge.
+function _planar_shadow_null(points, walk, t, pivot)
+    a, b = points[pivot[1]], points[pivot[2]]
+    unit = max(abs(a[1] - b[1]), abs(a[2] - b[2]))
+    iszero(unit) && return false
+    mesh = unit / 32
+    _planar_shadow_axis(points, walk, t, mesh) || return false
+    return _planar_shadow_axis([(y, x) for (x, y) in points], walk, t, mesh)
+end
+
+# Search the incident sites’ implicit grades for the first nullity of this face walk.
+function _planar_implicit_face(original, refined, walk)
+    # Sort and compact adjacent duplicates deterministically, retaining both sides
+    # of bridge edges in the separately relabelled walk.
+    nodes = _PlanarOrder.compact_sorted!(sort(walk; alg=Base.Sort.MergeSort))
+    n = length(nodes)
+    local_walk = [searchsortedfirst(nodes, id) for id in walk]
+    if n <= 10
+        ranks, values, _ = _planar_grades(refined[nodes])
+        grade = _planar_face_grade(refined[nodes], ranks, local_walk)
+        i, j = Tuple(findfirst(==(grade), ranks))
+        return values[grade], big(_planar_dist2(original[nodes[i]], original[nodes[j]]))
+    end
+    index = _PlanarOrder.order_index(refined[nodes], _planar_root_size(n, 8))
+    boundary_grade = maximum(
+        _planar_dist2(refined[walk[k]], refined[walk[mod1(k + 1, length(walk))]]) for
+        k in eachindex(walk)
+    )
+    pair = _PlanarOrder.first_true(
+        index,
+        (t, pair) ->
+            t >= boundary_grade && _planar_shadow_null(index.sites, local_walk, t, pair),
+    )
+    isnothing(pair) && error("the final planar Rips simplex must fill every bounded face")
+    i, j = nodes[pair[1]], nodes[pair[2]]
+    return (
+        _planar_dist2(refined[i], refined[j]), big(_planar_dist2(original[i], original[j]))
+    )
+end
+
+# Trace both banks of each undirected edge, retaining a face index per directed dart.
+function _planar_dart_faces(points, edges)
+    n = length(points)
+    sources = Int[]
+    destinations = Int[]
+    outgoing = [Int[] for _ in 1:n]
+    for (u, v) in edges
+        push!(sources, u, v)
+        push!(destinations, v, u)
+        push!(outgoing[u], length(sources) - 1)
+        push!(outgoing[v], length(sources))
+    end
+    opposite(d) = isodd(d) ? d + 1 : d - 1
+    next_dart = zeros(Int, length(sources))
+    for (u, incident_darts) in enumerate(outgoing)
+        sort!(
+            incident_darts;
+            alg=Base.Sort.MergeSort,
+            lt=(a, b) -> _PlanarOrder.angle_less(
+                _PlanarOrder.difference(points[destinations[a]], points[u]),
+                _PlanarOrder.difference(points[destinations[b]], points[u]),
+            ),
+        )
+        for (k, d) in enumerate(incident_darts)
+            next_dart[opposite(d)] = incident_darts[mod1(k - 1, length(incident_darts))]
+        end
+    end
+    face = zeros(Int, length(sources))
+    visited = falses(length(sources))
+    walks = Vector{Int}[]
+    for start in eachindex(sources)
+        visited[start] && continue
+        darts = Int[]
+        d = start
+        area = big(0)
+        while !visited[d]
+            visited[d] = true
+            push!(darts, d)
+            a, b = points[sources[d]], points[destinations[d]]
+            area += a[1] * b[2] - a[2] * b[1]
+            d = next_dart[d]
+        end
+        if area > 0
+            push!(walks, sources[darts])
+            face[darts] .= length(walks)
+        end
+    end
+    return walks, face
+end
+
+# Pair refined births with local filling grades on the reversed face-dual tree.
+function _planar_subquadratic_pairs(points)
+    refined = _planar_refine(points)
+    index = _PlanarOrder.order_index(refined, _planar_root_size(length(points), 8))
+    edges = _PlanarOrder.rng_edges(index)
+    sort!(
+        edges; alg=Base.Sort.MergeSort, by=e -> _planar_dist2(refined[e[1]], refined[e[2]])
+    )
+    forest = IntDisjointSets(length(points))
+    omitted = Int[]
+    for (k, (a, b)) in enumerate(edges)
+        if find_root!(forest, a) == find_root!(forest, b)
+            push!(omitted, k)
+        else
+            union!(forest, a, b)
+        end
+    end
+    result = Tuple{BigInt,BigInt}[]
+    isempty(omitted) && return result
+    walks, face = _planar_dart_faces(refined, edges)
+    deaths = [_planar_implicit_face(points, refined, w) for w in walks]
+    pushfirst!(deaths, (maximum(first, deaths) + 1, big(0)))
+    dual = IntDisjointSets(length(deaths))
+    for k in Iterators.reverse(omitted)
+        a, b = find_root!(dual, 1 + face[2k - 1]), find_root!(dual, 1 + face[2k])
+        a != b || error("inconsistent planar dual tree")
+        losing, keeping = minmax(deaths[a], deaths[b])
+        u, v = edges[k]
+        birth = big(_planar_dist2(points[u], points[v]))
+        birth < losing[2] && push!(result, (birth, losing[2]))
+        union!(dual, a, b)
+        deaths[find_root!(dual, a)] = keeping
+    end
+    return sort!(result; alg=Base.Sort.MergeSort)
+end
