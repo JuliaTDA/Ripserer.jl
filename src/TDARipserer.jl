@@ -65,6 +65,8 @@ export Mod,
     ripserer,
     planar_rips_h1,
     planar_edge_link,
+    planar_h2_generators,
+    planar_rips_h2,
     planar_row_path,
     planar_wedge_type,
     planar_moore_type,
@@ -105,6 +107,8 @@ include("computation/planar_radius_queries.jl")
 include("computation/planar_marked_triangles.jl")
 include("computation/planar_shadow_h1.jl")
 include("computation/planar_edge_link.jl")
+include("computation/planar_h2_generators.jl")
+include("computation/planar_rips_h2.jl")
 include("computation/planar_row_path.jl")
 include("computation/planar_wedge_type.jl")
 include("computation/integral_boundary.jl")

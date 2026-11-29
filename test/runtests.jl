@@ -38,6 +38,9 @@ if VERSION >= v"1.10" && !isnothing(Base.find_package("AbstractAlgebra"))
         include("computation/planar_one_loop_type.jl")
     end
 end
+@safetestset "planar Rips H₂" begin
+    include("computation/planar_rips_h2.jl")
+end
 @safetestset "planar Moore types" begin
     include("computation/planar_moore_type.jl")
 end
@@ -49,6 +52,9 @@ end
 end
 @safetestset "planar edge links" begin
     include("computation/planar_edge_link.jl")
+end
+@safetestset "planar H₂ generator intervals" begin
+    include("computation/planar_h2_generators.jl")
 end
 @safetestset "zigzag" begin
     include("computation/zigzag.jl")

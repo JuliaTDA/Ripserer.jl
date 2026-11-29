@@ -79,6 +79,12 @@ constants in the geometric construction make `backend=:auto` the practical defau
 planar_edge_link
 ```
 
+## Planar two-cycle supports
+
+```@docs
+planar_h2_generators
+```
+
 ## Wedge decisions for components with one loop
 
 ```@docs
@@ -91,6 +97,21 @@ square = [(0, 0), (1, 0), (1, 1), (0, 1)]
 only(planar_one_loop_type(square; squared_cutoff=1)).decomposition
 # (circles=1, two_spheres=0, three_spheres=0)
 ```
+
+## Planar H₂ persistence
+
+```@docs
+planar_rips_h2
+```
+
+```julia
+hexagon = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
+planar_rips_h2(hexagon; squared=true)                  # [(324//1, 400//1)]
+planar_rips_h2(vcat(hexagon, [(8, 3)]); squared=true)  # [(324//1, 333//1)]
+```
+
+The seventh site fills the sphere before an opposite edge appears in the original
+hexagon. The returned intervals include fillings and dependencies from all input sites.
 
 ## Moore decompositions at a fixed planar cutoff
 

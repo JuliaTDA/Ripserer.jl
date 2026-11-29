@@ -344,7 +344,10 @@ function planar_rips_h1(input::AbstractVector; squared::Bool=false, backend::Sym
             push!(result, (big(a)//denominator2, big(b)//denominator2))
         end
     end
-    squared && return result
+    return squared ? result : _planar_distance_diagram(result, 1)
+end
+
+function _planar_distance_diagram(result, degree)
     intervals = PersistenceInterval[]
     for (a, b) in result
         x, y = _planar_float_distance(a), _planar_float_distance(b)
@@ -357,7 +360,7 @@ function planar_rips_h1(input::AbstractVector; squared::Bool=false, backend::Sym
     end
     return PersistenceDiagram(
         sort!(intervals; by=persistence, alg=Base.Sort.MergeSort);
-        dim=1,
+        dim=degree,
         field=Mod{2},
         threshold=Inf,
     )
