@@ -545,9 +545,55 @@ end
 
 _alpha_radius(points) = radius(points)
 
+function _alpha_box_radius(points::Vector{SVector{D,Float64}}, metric) where {D}
+    lo = hi = first(points)
+    @inbounds for p in points
+        lo = min.(lo, p)
+        hi = max.(hi, p)
+    end
+    varying = 0
+    for d in 1:D
+        lo[d] == hi[d] || (varying |= 1 << (d - 1))
+    end
+    required = 0
+    for code in 0:(1 << D)-1
+        iszero(code & ~varying) && (required |= 1 << code)
+    end
+    corners = 0
+    for p in points
+        code = _alpha_box_corner(p, lo, hi)
+        code < 0 && continue
+        corners |= 1 << code
+        corners == required && break
+    end
+    corners == required || return nothing
+    # The observed opposite corner is farthest in every coordinate.
+    # Its computed distance bounds that to every site in the box.
+    best = Inf
+    for p in points
+        farthest = ifelse.(abs.(p - lo) .>= abs.(p - hi), lo, hi)
+        best = min(best, metric(p, farthest))
+    end
+    return best
+end
+
+@inline function _alpha_box_corner(point, lo, hi)
+    code = 0
+    @inbounds for d in eachindex(point)
+        point[d] == lo[d] && continue
+        point[d] == hi[d] || return -1
+        code |= 1 << (d - 1)
+    end
+    return code
+end
+
 function _alpha_radius(points::Vector{SVector{D,Float64}}) where {D}
     (isempty(points) || !all(p -> all(isfinite, p), points)) && return radius(points)
     metric = Euclidean(1e-12)
+    if D in (2, 3) && length(points) >= 1024
+        boxed = _alpha_box_radius(points, metric)
+        boxed === nothing || return boxed
+    end
     best = Inf
     witness = first(points)
     for p in points

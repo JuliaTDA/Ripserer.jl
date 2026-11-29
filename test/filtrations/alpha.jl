@@ -3,6 +3,7 @@ using TDARipserer
 using Suppressor
 using StaticArrays
 using Random
+using Distances: Euclidean
 
 using TDARipserer: _alpha_radius, circumcenter_radius2, radius
 
@@ -52,6 +53,17 @@ else
         @test _alpha_radius(points) === radius(points)
         @test _alpha_radius(reverse(points)) === radius(points)
         @test TDARipserer.threshold(Alpha(points)) === 2 * radius(points)
+    end
+
+    @testset "Observed bounding corners give the same Alpha radius" begin
+        metric = Euclidean(1e-12)
+        for height in (0:0, -2:2)
+            points = [SA[1.625x, 0.25y, 0.125z] for x in -2:2 for y in 3:7 for z in height]
+            expected = minimum(p -> maximum(q -> metric(p, q), points), points)
+            @test TDARipserer._alpha_box_radius(points, metric) === expected
+            popfirst!(points)
+            @test TDARipserer._alpha_box_radius(points, metric) === nothing
+        end
     end
 
     @testset "Alpha facet bounds and sorted adjacency" begin
