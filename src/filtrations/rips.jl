@@ -193,7 +193,27 @@ function _positive_symmetric_distances(dist, n)
         return _positive_symmetric_distance_tiles(dist, n, 1, n)
     end
     columns = n < 8192 ? Val(_RIPS_DISTANCE_TILE_SIZE) : Val(_RIPS_DISTANCE_THREAD_COLUMNS)
+    if n >= 8192 && Threads.nthreads() >= 4
+        return _positive_symmetric_distance_quarters(dist, n, columns)
+    end
     return _parallel_positive_symmetric_distances(dist, n, columns)
+end
+
+function _rips_triangle_quarters(entries, tile=1)
+    # Each column adds one more pair, so split by area and align to whole tiles.
+    area = entries ÷ 4
+    return ntuple(i -> (isqrt(i * area) ÷ tile) * tile, Val(3))
+end
+
+function _positive_symmetric_distance_quarters(dist, n, columns::Val{ColumnTile}) where {ColumnTile}
+    a, b, c = _rips_triangle_quarters(length(dist), ColumnTile)
+    return @sync begin
+        second = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, a + 1, b, columns)
+        third = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, b + 1, c, columns)
+        fourth = Threads.@spawn _positive_symmetric_distance_tiles(dist, n, c + 1, n, columns)
+        first = _positive_symmetric_distance_tiles(dist, n, 1, a, columns)
+        first & (fetch(second)::Bool) & (fetch(third)::Bool) & (fetch(fourth)::Bool)
+    end
 end
 
 function _parallel_positive_symmetric_distances(dist, n, columns::Val{ColumnTile}) where {ColumnTile}

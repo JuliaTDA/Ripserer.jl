@@ -941,6 +941,9 @@ end
     short = UInt64[0, n ÷ 2, n + 1]
     long = collect(UInt64(1):UInt64(n))
     @test PH._merge_backward_edge_keys(short, long) == sort!(vcat(short, long))
+    quarter_runs = (UInt64[], UInt64[0, 8, 8, 17], UInt64[2, 8, 10], UInt64[3, 7, 11, 17])
+    @test PH._merge_backward_key_quarters(quarter_runs) == sort!(vcat(quarter_runs...))
+    @test isempty(PH._merge_backward_key_quarters(ntuple(_ -> UInt64[], 4)))
 end
 
 @testset "Backward sparse assembly preserves interleaved columns" begin
@@ -1117,6 +1120,18 @@ end
     distances[n, n - 1] = 2f0
     distances[32, 31] = 3f0
     @test !PH._parallel_positive_symmetric_distances(distances, n, Val(32))
+
+    n = 259
+    distances = fill(2f0, n, n)
+    for i in 1:n
+        distances[i, i] = 0f0
+    end
+    @test PH._positive_symmetric_distance_quarters(distances, n, Val(32))
+    for j in (127, 145, 177, 259)
+        distances[j, j - 1] = 3f0
+        @test !PH._positive_symmetric_distance_quarters(distances, n, Val(32))
+        distances[j, j - 1] = 2f0
+    end
 
     for T in (Float32, Float64)
         n = 4097

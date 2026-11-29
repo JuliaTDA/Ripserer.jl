@@ -150,6 +150,9 @@ function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) 
     256 <= n <= typemax(UInt16) && I <: Union{Int32,Int64,Int128} || return nothing
     matrix = adjacency_matrix(filtration)
     cutoff = threshold(filtration)
+    if n >= 8192 && Threads.nthreads() >= 4
+        return _collect_backward_key_quarters(matrix, cutoff, n)
+    end
     if n >= 4096 && Threads.nthreads() > 1
         # The upper triangle grows with the column index. Split it by area
         # so each worker scans about half of the matrix entries.
@@ -269,6 +272,92 @@ function _sort_backward_grades!(keys)
         src, dest = dest, src
     end
     return src
+end
+
+function _collect_backward_key_quarters(matrix, cutoff, n)
+    a, b, c = _rips_triangle_quarters(length(matrix))
+    runs = @sync begin
+        second = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (a + 1):b, true)
+        third = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (b + 1):c, true)
+        fourth = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (c + 1):n, true)
+        first = _collect_backward_edge_keys(matrix, cutoff, 2:a, true)
+        (first, fetch(second)::Vector{UInt64}, fetch(third)::Vector{UInt64},
+         fetch(fourth)::Vector{UInt64})
+    end
+    return _merge_backward_key_quarters(runs)
+end
+
+function _backward_key_partition(runs, upper, rank)
+    lower = zero(UInt64)
+    while lower < upper
+        pivot = lower + ((upper - lower) >>> 1)
+        counts = map(keys -> searchsortedlast(keys, pivot), runs)
+        if sum(counts) < rank
+            lower = pivot + 1
+        else
+            upper = pivot
+        end
+    end
+    return map(keys -> searchsortedlast(keys, lower), runs)
+end
+
+function _merge_backward_key_quarters(runs)
+    ends = map(length, runs)
+    total = sum(ends)
+    iszero(total) && return UInt64[]
+    upper = maximum(keys -> isempty(keys) ? zero(UInt64) : last(keys), runs)
+    # Choose three ranks across all four runs. The resulting workers write
+    # disjoint slices of the final array and need no intermediate runs.
+    a, b, c = ntuple(i -> _backward_key_partition(runs, upper, (i * total) ÷ 4), Val(3))
+    keys = Vector{UInt64}(undef, total)
+    @sync begin
+        Threads.@spawn _merge_backward_key_range!(keys, runs, a, b)
+        Threads.@spawn _merge_backward_key_range!(keys, runs, b, c)
+        Threads.@spawn _merge_backward_key_range!(keys, runs, c, ends)
+        _merge_backward_key_range!(keys, runs, (0, 0, 0, 0), a)
+    end
+    return keys
+end
+
+function _merge_backward_key_range!(keys, runs, lo, hi)
+    a, b, c, d = runs
+    i, j, k, l = lo .+ 1
+    p, q, r, s = hi
+    # The highest possible grade word is that of +Inf32, so no packed
+    # backward edge key can have every bit set.
+    exhausted = typemax(UInt64)
+    @inbounds begin
+        x = i <= p ? a[i] : exhausted
+        y = j <= q ? b[j] : exhausted
+        z = k <= r ? c[k] : exhausted
+        w = l <= s ? d[l] : exhausted
+        for dest in (sum(lo) + 1):sum(hi)
+            first_pair = x <= y
+            second_pair = z <= w
+            left = ifelse(first_pair, x, y)
+            right = ifelse(second_pair, z, w)
+            if left <= right
+                keys[dest] = left
+                if first_pair
+                    i += 1
+                    x = i <= p ? a[i] : exhausted
+                else
+                    j += 1
+                    y = j <= q ? b[j] : exhausted
+                end
+            else
+                keys[dest] = right
+                if second_pair
+                    k += 1
+                    z = k <= r ? c[k] : exhausted
+                else
+                    l += 1
+                    w = l <= s ? d[l] : exhausted
+                end
+            end
+        end
+    end
+    return nothing
 end
 
 function _merge_backward_edge_keys(left, right)
