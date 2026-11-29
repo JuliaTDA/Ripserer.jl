@@ -868,6 +868,12 @@ end
             D[u, v] = D[v, u] = rand(rng, (-7f0, -3f0, 1f0, 2f0, 4f0))
         end
     end
+    for cutoff in (-Inf32, -3f0, -0.0f0, 2f0, Inf32)
+        expected = PH._collect_backward_edge_keys(D, cutoff, 2:n)
+        left = PH._collect_backward_edge_keys(D, cutoff, 2:128, true)
+        right = PH._collect_backward_edge_keys(D, cutoff, 129:n, true)
+        @test PH._merge_backward_edge_keys(left, right) == expected
+    end
     function check_collapse(D, cutoff, passes, ::Type{I}=Int32) where {I}
         f = Rips{I}(D; threshold=cutoff)
         @test !isnothing(PH._backward_dense_edge_keys(f))
