@@ -117,6 +117,11 @@ square = [(0, 0), (1, 0), (1, 1), (0, 1)]
 planar_wedge_type(square; squared_cutoff=1).induced_square  # (1, 2, 3, 4)
 c = only(planar_wedge_type(square; squared_cutoff=1, transversal=[1]).components)
 (c.circles, c.two_spheres)  # (1, 0)
+
+hexagon = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
+c = only(planar_wedge_type(hexagon; squared_cutoff=324,
+                           obstruction=:octahedron, transversal=[1]).components)
+(c.circles, c.two_spheres)  # (0, 1)
 ```
 
 ## Paths between cliques on horizontal rows

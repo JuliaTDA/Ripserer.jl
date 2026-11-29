@@ -65,10 +65,10 @@ function _wedge_transversal(transversal, adjacency)
 end
 
 # Euler characteristic changes by 1 − χ(link) for each independent cone vertex.
-function _wedge_component(adjacency, vertices, marked, has_square)
+function _wedge_component(adjacency, vertices, marked, use_transversal)
     _, circles = _wedge_h01(adjacency, vertices)
     spheres = 0
-    if has_square && any(i -> marked[i], vertices)
+    if use_transversal && any(i -> marked[i], vertices)
         base = filter(i -> !marked[i], vertices)
         b0, b1 = _wedge_h01(adjacency, base)
         euler = b0 - b1
@@ -84,57 +84,58 @@ function _wedge_component(adjacency, vertices, marked, has_square)
 end
 
 """
-    planar_wedge_type(points; squared_cutoff, transversal=())
+    planar_wedge_type(points; squared_cutoff, transversal=(), obstruction=:square)
 
 Certify the homotopy type of each component of a finite planar Rips complex at the
 closed squared diameter cutoff. Coordinates and cutoff may be finite integers,
 rationals or floating-point values and are interpreted exactly. Input positions
 are the 1-based site labels. Coincident sites remain separate labels.
 
-Supply an independent collection of site indices as `transversal`. The criterion
-holds when deleting those sites leaves a graph without a chordless four-cycle.
-The default empty transversal tests the entire graph for this condition.
+Supply an independent collection of site indices as `transversal`. With the default
+`obstruction=:square`, deleting these sites must leave a graph without an induced
+four-cycle. Set `obstruction=:octahedron` to use the stronger planar criterion:
+deleting the sites must leave a graph without an induced six-vertex octahedron.
+The empty transversal tests the whole graph.
 
-On success, `result.induced_square === nothing` and each entry of `result.components`
-gives the original `vertices` and the numbers `circles` and `two_spheres` in a wedge
-homotopy equivalent to that component. Two zero multiplicities mean a contractible
-component. An empty input has no components.
+On success, each entry of `result.components` gives the original `vertices` and
+the numbers `circles` and `two_spheres` in a wedge homotopy equivalent to the
+component. Two zero multiplicities mean a contractible component. An empty input
+has no components.
 
-An inapplicable criterion gives `components=nothing` and `induced_square=(a,b,c,d)`,
-a chordless cycle in the remaining graph in cyclic order. This outcome leaves the
-complex's homotopy type undetermined. Invalid indices and adjacent transversal
-sites raise an `ArgumentError`.
+When the criterion fails, `components=nothing`. The square test returns the four
+site indices in cyclic order in `induced_square`. The octahedron test returns three
+pairs of opposite site indices in `induced_octahedron`. All indices refer to the
+original input and avoid the transversal. On success the corresponding witness is
+`nothing`. An invalid criterion, invalid indices or adjacent transversal sites
+raise an `ArgumentError`.
 
-The method builds the distance graph, checks common neighborhoods for chordless
-four-cycles, and computes binary triangle-boundary ranks on the required induced
-subgraphs. A square-free graph has graph homotopy type. For a certified transversal,
-the base graph complex and the links of its vertices have graph homotopy type, and
-adding their cones gives the Euler characteristic of the full complex. The wedge
-criterion then determines the integral multiplicities. These calculations take
-polynomial time in the number of sites and only use simplices through dimension two.
+Both tests take polynomial time. They search common neighborhoods in the distance
+graph and reduce binary triangle boundaries in the base and links as needed.
 """
-function planar_wedge_type(points::AbstractVector; squared_cutoff, transversal=())
+function planar_wedge_type(
+    points::AbstractVector; squared_cutoff, transversal=(), obstruction=:square
+)
+    (obstruction === :square || obstruction === :octahedron) ||
+        throw(ArgumentError("obstruction must be :square or :octahedron"))
     adjacency = _planar_closed_graph(points, squared_cutoff)
     marked = _wedge_transversal(transversal, adjacency)
-    sites = collect(axes(adjacency, 1))
-    square = _wedge_square(adjacency, sites)
-    has_square = !isnothing(square)
-    if has_square
-        if any(i -> marked[i], square)
-            square = _wedge_square(adjacency, filter(i -> !marked[i], sites))
-            isnothing(square) || return (components=nothing, induced_square=square)
-        else
-            return (components=nothing, induced_square=square)
-        end
+    unmarked = findall(!, marked)
+    witness = if obstruction === :square
+        (induced_square=_wedge_square(adjacency, unmarked),)
+    else
+        (induced_octahedron=_planar_octahedron(adjacency, unmarked),)
     end
+    isnothing(only(witness)) || return (; components=nothing, witness...)
 
     component_type = NamedTuple{
         (:vertices, :circles, :two_spheres),Tuple{Vector{Int},Int,Int}
     }
     components = component_type[]
-    isempty(sites) && return (components=components, induced_square=nothing)
-    for vertices in connected_components(SimpleGraph(adjacency))
-        push!(components, _wedge_component(adjacency, vertices, marked, has_square))
+    if !isempty(points)
+        use_transversal = any(marked)
+        for vertices in connected_components(SimpleGraph(adjacency))
+            push!(components, _wedge_component(adjacency, vertices, marked, use_transversal))
+        end
     end
-    return (components=components, induced_square=nothing)
+    return (; components, witness...)
 end

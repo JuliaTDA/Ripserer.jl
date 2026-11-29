@@ -180,3 +180,24 @@ end
         end
     end
 end
+
+@testset "Octahedron transversal" begin
+    hexagon = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
+    circle = [(28, 0), (46, 0), (46, 18), (28, 18)]
+    points = vcat(hexagon, circle, [(x + 74, y) for (x, y) in hexagon])
+    classify(p, t=()) = planar_wedge_type(
+        p; squared_cutoff=324, transversal=t, obstruction=:octahedron
+    )
+    @test classify(circle).components == [(vertices=1:4, circles=1, two_spheres=0)]
+    @test classify(hexagon, [1]).components == [(vertices=1:6, circles=0, two_spheres=1)]
+    @test classify(points, [1, 11]).components == [(vertices=1:16, circles=1, two_spheres=2)]
+    @test classify(points, [1]).components === nothing
+    pairs = classify(points, [1]).induced_octahedron
+    @test length(unique(vcat(collect.(pairs)...))) == 6
+    @test all(ij -> 1 ∉ ij && sum(abs2, points[ij[1]] .- points[ij[2]]) > 324, pairs)
+    @test all(sum(abs2, points[i] .- points[j]) <= 324 for
+              (a, p) in enumerate(pairs) for q in pairs[(a + 1):end] for i in p for j in q)
+    @test isempty(classify(Tuple{Int,Int}[]).components)
+    @test_throws ArgumentError classify(points, [1, 2])
+    @test_throws ArgumentError planar_wedge_type(circle; squared_cutoff=324, obstruction=:unknown)
+end
