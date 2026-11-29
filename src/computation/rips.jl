@@ -218,8 +218,12 @@ function _component_cohomology(rips::EdgeCollapsedRips{I,T}, cutoff, field, dim_
     Threads.@threads for i in eachindex(components)
         ids = components[i]
         # Sorted vertex IDs preserve simplex order within the component.
-        local_index = _component_index_type(I, length(ids), dim_max)
-        local_rips = EdgeCollapsedRips{local_index,T}(rips.adj[ids, ids], threshold(rips))
+        local_rips = if I === Int128
+            local_index = _component_index_type(I, length(ids), dim_max)
+            EdgeCollapsedRips{local_index,T}(rips.adj[ids, ids], threshold(rips))
+        else
+            EdgeCollapsedRips{I,T}(rips.adj[ids, ids], threshold(rips))
+        end
         parts[i] = _cohomology(local_rips, cutoff, false, field, dim_max, reps, true, false)
     end
     return map(0:dim_max) do d
