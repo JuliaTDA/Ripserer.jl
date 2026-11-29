@@ -33,6 +33,9 @@ end
     include("computation/planar_rips_h1.jl")
     include("computation/planar_convex_h1.jl")
 end
+@safetestset "planar row paths" begin
+    include("computation/planar_row_path.jl")
+end
 @safetestset "planar edge links" begin
     include("computation/planar_edge_link.jl")
 end

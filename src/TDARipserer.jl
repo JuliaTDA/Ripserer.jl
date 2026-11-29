@@ -65,6 +65,7 @@ export Mod,
     ripserer,
     planar_rips_h1,
     planar_edge_link,
+    planar_row_path,
     reconstruct_cycle,
     Partition,
     CircularCoordinates,
@@ -101,6 +102,7 @@ include("computation/planar_radius_queries.jl")
 include("computation/planar_marked_triangles.jl")
 include("computation/planar_shadow_h1.jl")
 include("computation/planar_edge_link.jl")
+include("computation/planar_row_path.jl")
 include("computation/planar_convex_h1.jl")
 include("computation/binary_algebra.jl")
 include("computation/zigzag.jl")

@@ -79,6 +79,23 @@ constants in the geometric construction make `backend=:auto` the practical defau
 planar_edge_link
 ```
 
+## Paths between cliques on horizontal rows
+
+```@docs
+planar_row_path
+```
+
+```julia
+rows = [[0, 2], [0, 2]]
+path = planar_row_path(rows, [0, 1], [1, 1], [2, 2]; squared_cutoff=5)
+path.moves  # [(1, 1), (2, 1)]
+cut = planar_row_path(rows, [0, 1], [1, 1], [2, 2]; squared_cutoff=4)
+cut.obstruction  # (kind=:row_pair, rows=(1, 2), left=(1, 1))
+```
+
+At squared cutoff 4, either first move would put the sites at squared distance 5.
+At cutoff 5, both moves fit.
+
 ## Filtrations
 
 ```@docs
