@@ -749,7 +749,8 @@ end
 
 @testset "Ranked cubical scratch is independent of returned filtrations" begin
     rng = MersenneTwister(41769)
-    inputs = (rand(rng, Float64, 22, 21, 19), rand(rng, Float64, 22, 21, 19))
+    inputs = (rand(rng, Float64, 22, 21, 19), rand(rng, Float64, 22, 21, 19),
+              rand(rng, Float32, 23, 21, 19))
     options = (; alg=:cubical_union_find, dim_max=2, threshold=0.8)
     references = map(inputs) do data
         ripserer(Cubical(data; options.threshold); alg=options.alg, dim_max=options.dim_max)

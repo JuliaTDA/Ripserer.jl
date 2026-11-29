@@ -433,9 +433,38 @@ end
 # ranks on lookup instead of rewriting every word.
 _cubical_forward_ranks!(ranks, next_rank) = _CubicalForwardRanks(ranks, next_rank)
 
-function _project_compact_cubical_rows!(rows, ranks, links, offsets, hint)
-    supports = NTuple{3,Int32}[]
-    pivots = sizehint!(Int32[], hint)
+const _CubicalProjectionBuffers = Tuple{Vector{Int32},Vector{NTuple{3,Int32}}}
+const _cubical_projection_scratch = Ref{Union{Nothing,_CubicalProjectionBuffers}}(nothing)
+const _cubical_projection_lock = ReentrantLock()
+
+function _take_cubical_projection_scratch(rows, keys)
+    # These lists contain only internal ranks and never leave reduction.
+    (keys isa _CubicalRankKeys{true} && length(rows) <= (1 << 19) &&
+        ccall(:jl_generating_output, Cint, ()) == 0) || return nothing
+    reused = lock(_cubical_projection_lock) do
+        take = _cubical_projection_scratch[]
+        _cubical_projection_scratch[] = nothing
+        return take
+    end
+    return reused === nothing ? (Int32[], NTuple{3,Int32}[]) : reused
+end
+
+function _release_cubical_projection_scratch(buffers::_CubicalProjectionBuffers)
+    pivots, supports = buffers
+    sizeof(pivots) + sizeof(supports) <= (3 << 19) || return nothing
+    lock(_cubical_projection_lock) do
+        _cubical_projection_scratch[] = buffers
+    end
+    return nothing
+end
+
+function _project_compact_cubical_rows!(
+    rows, ranks, links, offsets, hint, buffers=(Int32[], NTuple{3,Int32}[])
+)
+    pivots, supports = buffers
+    length(pivots) < hint && sizehint!(pivots, hint)
+    empty!(pivots)
+    empty!(supports)
     # Process the largest ranks first so redirects are available when read.
     # Retained rows reuse the suffix of the ID buffer in the same order.
     destination = Ref(length(rows))
@@ -692,7 +721,27 @@ function _reduce_cubical_middle_tree(
             filtration, cutoff, verbose, primal, dual, keys, _cubical_key_type(keys), levels, output
         )
     end
-    pivots, supports, row_offset, ranks = _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
+    scratch = _take_cubical_projection_scratch(rows, keys)
+    try
+        return _reduce_cubical_middle_tree!(
+            filtration, cutoff, verbose, primal, dual, keys, levels, output,
+            grades, columns, links, offsets, rows, ranks, width, scratch
+        )
+    finally
+        scratch === nothing || _release_cubical_projection_scratch(scratch)
+    end
+end
+
+function _reduce_cubical_middle_tree!(
+    filtration, cutoff, verbose, primal, dual, keys, levels, output,
+    grades, columns, links, offsets, rows, ranks, width, scratch
+)
+    pivots, supports, row_offset, ranks = if scratch === nothing
+        _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
+    else
+        _project_compact_cubical_rows!(rows, ranks, links, offsets,
+                                       min(length(columns), length(rows)), scratch)
+    end
     if length(pivots) >= _CUBICAL_WIDE_PIVOT_TREE_LIMIT
         K = isnothing(keys) ? Int : _cubical_key_type(keys)
         return _cubical_middle(filtration, cutoff, verbose, primal, dual, keys, K, levels, output)
