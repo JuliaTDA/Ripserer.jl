@@ -218,7 +218,8 @@ function _build_dims!(dicts, triangulation, points, ::Val{D}, verbose) where {D}
     # before the descending grade pass.
     deduplicate = D == 2 && size(triangulation, 1) > 3
     for face in eachcol(triangulation)
-        for σ in IterTools.subsets(face, Val(D + 1))
+        for vertices in IterTools.subsets(face, Val(D + 1))
+            σ = keytype(grades).(vertices)
             id = index(σ)
             r2 = get(grades, id, Inf)
             deduplicate && signbit(r2) && continue
@@ -243,9 +244,9 @@ end
 
 function _alpha_tetrahedra!(dicts, triangulation, points, verbose)
     verbose && (progbar = Progress(size(triangulation, 2); desc="Collecting tetrahedra... "))
-    I = eltype(triangulation)
-    flat = Tuple{NTuple{4,I},Float64}[]
     tetrahedra, triangles = dicts[4], dicts[3]
+    I = keytype(tetrahedra)
+    flat = Tuple{NTuple{4,I},Float64}[]
     for face in eachcol(triangulation)
         σ = NTuple{4,I}(face)
         pts = points[SVector(σ)]
@@ -293,10 +294,97 @@ function _alpha_flat_grades!(dicts, flat)
     return nothing
 end
 
+_alpha_adjacency_matrix(dicts) = _adjacency_matrix(dicts)
+
+function _alpha_adjacency_matrix(dicts::Vector{Dict{Int,Float64}})
+    n = length(dicts[1])
+    n >= 1024 || return _adjacency_matrix(dicts)
+    # Colexicographic edge IDs group by the larger vertex. This order
+    # emits smaller neighbors first and then larger neighbors in order.
+    edges = sort!(collect(keys(dicts[2])))
+    offsets = zeros(Int, n + 1)
+    _alpha_walk_edges(edges) do a, b
+        @inbounds begin
+            offsets[a + 1] += 1
+            offsets[b + 1] += 1
+        end
+    end
+    offsets[1] = 1
+    cumsum!(offsets, offsets)
+    positions = copy(offsets)
+    rows = Vector{Int}(undef, 2length(edges))
+    _alpha_walk_edges(edges) do a, b
+        @inbounds begin
+            rows[positions[a]] = b
+            rows[positions[b]] = a
+            positions[a] += 1
+            positions[b] += 1
+        end
+    end
+    return SparseMatrixCSC(n, n, offsets, rows, fill(true, length(rows)))
+end
+
+function _alpha_walk_edges(visit, edges)
+    a, start, stop = 2, 0, 1
+    for id in edges
+        while id > stop
+            a += 1
+            start = stop
+            stop += a - 1
+        end
+        visit(a, id - start)
+    end
+    return nothing
+end
+
+function _alpha_cartesian_ranks(points::Vector{SVector{D,T}}) where {D,T}
+    n = length(points)
+    axes = ntuple(_ -> Set{T}(), Val(D))
+    for p in points
+        for d in 1:D
+            # Treat signed zeros as the same geometric coordinate.
+            push!(axes[d], iszero(p[d]) ? zero(T) : p[d])
+        end
+        prod(length, axes) <= n || return nothing
+    end
+    shape = map(length, axes)
+    prod(shape) == n || return nothing
+    codes = map(axes) do axis
+        Dict(value => i for (i, value) in enumerate(sort!(collect(axis))))
+    end
+    ranks = Vector{SVector{D,Int}}(undef, n)
+    occupied = falses(n)
+    grid = LinearIndices(shape)
+    @inbounds for i in eachindex(points)
+        p = points[i]
+        rank = ntuple(d -> codes[d][iszero(p[d]) ? zero(T) : p[d]], Val(D))
+        slot = grid[rank...]
+        occupied[slot] && return nothing
+        occupied[slot] = true
+        ranks[i] = SVector(rank)
+    end
+    return ranks
+end
+
+function _alpha_cartesian_edge_grades!(edges, points, ranks)
+    for id in keys(edges)
+        a, b = _vertices(id, Val(2))
+        # All other sites are at least as far from the midpoint when
+        # both endpoints are adjacent along every Cartesian axis.
+        any(>(1), abs.(ranks[a] - ranks[b])) && return false
+        edges[id] = 0.25 * sum(abs2, points[a] - points[b])
+    end
+    return true
+end
+
 function _alpha_flat_edge_grades!(dicts, points)
+    if length(points) >= 1024
+        ranks = _alpha_cartesian_ranks(points)
+        ranks !== nothing && _alpha_cartesian_edge_grades!(dicts[2], points, ranks) && return nothing
+    end
     # The midpoint of an edge can be blocked by a vertex across a flat
     # tetrahedron. Its Delaunay neighbors suffice to test Voronoi membership.
-    graph = _adjacency_matrix(dicts)
+    graph = _alpha_adjacency_matrix(dicts)
     neighbors = rowvals(graph)
     for id in keys(dicts[2])
         i, j = _vertices(id, Val(2))
@@ -324,6 +412,73 @@ function _alpha_build_grades!(dicts, triangulation, points::Vector{SVector{3,Flo
     _build_dims!(dicts, triangulation, points, Val(1), verbose)
     isempty(flat) || _alpha_flat_edge_grades!(dicts, points)
     return nothing
+end
+
+@inline function _alpha_facet_bounds!(grades, points, simplex::NTuple{N}, radius) where {N}
+    @inbounds for i in 1:N
+        face = TupleTools.deleteat(simplex, i)
+        id = index(face)
+        previous = get(grades, id, -Inf)
+        constrained = !signbit(previous) ||
+            _alpha_inside(points[SVector(face)], points[simplex[i]])
+        bound = min(abs(previous), radius)
+        grades[id] = constrained ? bound : -bound
+    end
+    return nothing
+end
+
+function _alpha_fused_grades!(
+    dicts::Vector{Dict{I,Float64}}, triangulation, points::Vector{SVector{3,Float64}}
+) where {I}
+    size(triangulation, 1) == 4 || return false
+    radii = Vector{Float64}(undef, size(triangulation, 2))
+    # Flat and ill-conditioned cells still need the general closure rules.
+    @inbounds for (i, face) in enumerate(eachcol(triangulation))
+        simplex = NTuple{4,I}(face)
+        sphere = _alpha_tetra_sphere(points[SVector(simplex)])
+        sphere === nothing && return false
+        radii[i] = sphere[2]
+    end
+    edges, triangles, tetrahedra = dicts[2], dicts[3], dicts[4]
+    @inbounds for (i, face) in enumerate(eachcol(triangulation))
+        simplex = NTuple{4,I}(face)
+        radius = radii[i]
+        tetrahedra[index(simplex)] = 2 * sqrt(radius)
+        _alpha_facet_bounds!(triangles, points, simplex, radius)
+    end
+    # Keep the smallest cofacet bound for every face. A negative sign
+    # means no cofacet has blocked the face's own circumcenter.
+    for (id, bound) in triangles
+        simplex = _vertices(id, Val(3))
+        radius = abs(bound)
+        if signbit(bound)
+            _, intrinsic = circumcenter_radius2(points[SVector(simplex)])
+            isfinite(intrinsic) || return _alpha_discard_partial_grades!(edges, triangles, tetrahedra)
+            radius = min(radius, intrinsic)
+        end
+        _alpha_facet_bounds!(edges, points, simplex, radius)
+        triangles[id] = 2 * sqrt(radius)
+    end
+    for (id, bound) in edges
+        radius = abs(bound)
+        if signbit(bound)
+            a, b = _vertices(id, Val(2))
+            intrinsic = 0.25 * sum(abs2, points[a] - points[b])
+            isfinite(intrinsic) || return _alpha_discard_partial_grades!(edges, triangles, tetrahedra)
+            radius = min(radius, intrinsic)
+        end
+        edges[id] = 2 * sqrt(radius)
+    end
+    return true
+end
+
+_alpha_fused_grades!(dicts, triangulation, points) = false
+
+function _alpha_discard_partial_grades!(edges, triangles, tetrahedra)
+    empty!(edges)
+    empty!(triangles)
+    empty!(tetrahedra)
+    return false
 end
 
 _alpha_geometry(points) = points
@@ -423,19 +578,33 @@ Based on https://github.com/scikit-tda/cechmate/blob/master/cechmate/filtrations
 function alpha_simplices(points, threshold, verbose, ::Type{I}) where {I}
     @prog_print verbose "Building triangulation... "
     geometry = _alpha_intrinsic_geometry(_alpha_geometry(points))
-    triangulation = I.(_alpha_triangulation(geometry))
-    sort!.(eachcol(triangulation), rev=true, alg=InsertionSort)
+    triangulation = _alpha_triangulation(geometry)
+    for simplex in eachcol(triangulation)
+        sort!(simplex; rev=true, alg=InsertionSort)
+    end
     @prog_println verbose "done."
 
-    largest_face = tuple(maximum(eachcol(triangulation))...)
+    largest_face = I.(Tuple(maximum(eachcol(triangulation))))
     index_overflow_check(largest_face)
 
     dim = length(points[1])
     dicts = [Dict{I,Float64}() for _ in 0:dim]
+    sizehint!(dicts[1], length(points))
+    if size(triangulation, 1) == 4
+        # Interior faces appear twice, while Euler incidence bounds put
+        # the edges near the tetrahedron count plus the number of vertices.
+        cells = size(triangulation, 2)
+        sizehint!(dicts[2], cells + length(points))
+        sizehint!(dicts[3], 2cells)
+        sizehint!(dicts[4], cells)
+    end
 
     # Build the filtration
     for i in 1:length(points)
         dicts[1][i] = 0.0
+    end
+    if !verbose && length(points) >= 8192 && _alpha_fused_grades!(dicts, triangulation, geometry)
+        return dicts
     end
     _alpha_build_grades!(dicts, triangulation, geometry, verbose)
     if verbose
@@ -522,7 +691,7 @@ function Alpha{I}(points; threshold=nothing, verbose=false) where {I}
     pts = SVector.(points)
     threshold = isnothing(threshold) ? 2 * _alpha_radius(pts) : threshold
     dicts = alpha_simplices(pts, threshold, verbose, I)
-    adj = _adjacency_matrix(dicts)
+    adj = _alpha_adjacency_matrix(dicts)
     return Alpha{I,eltype(pts)}(dicts, adj, threshold, pts)
 end
 function Alpha(points; kwargs...)

@@ -2,6 +2,7 @@ using Test
 using TDARipserer
 using Suppressor
 using StaticArrays
+using Random
 
 using TDARipserer: _alpha_radius, circumcenter_radius2, radius
 
@@ -51,6 +52,52 @@ else
         @test _alpha_radius(points) === radius(points)
         @test _alpha_radius(reverse(points)) === radius(points)
         @test TDARipserer.threshold(Alpha(points)) === 2 * radius(points)
+    end
+
+    @testset "Alpha facet bounds and sorted adjacency" begin
+        PH = TDARipserer
+        rng = MersenneTwister(5001)
+        for I in (Int, Int128), shift in (0.0, 8.0)
+            points = [SA[rand(rng), rand(rng), rand(rng)] .+ shift for _ in 1:800]
+            tetrahedra = PH._alpha_triangulation(points)
+            for tetrahedron in eachcol(tetrahedra)
+                sort!(tetrahedron; rev=true)
+            end
+            expected = [Dict{I,Float64}() for _ in 0:3]
+            merged = [Dict{I,Float64}() for _ in 0:3]
+            PH._alpha_build_grades!(expected, tetrahedra, points, false)
+            for d in 3:-1:1
+                PH._fix_dim!(expected, Inf, Val(d), false)
+            end
+            @test PH._alpha_fused_grades!(merged, tetrahedra, points)
+            @test isequal(expected, merged)
+        end
+        sample = [SA[0.0, 0.0, 0.0], SA[1.0, 0.0, 0.0],
+                  SA[0.0, 1.0, 0.0], SA[1.0, 1.0, 0.0]]
+        dicts = [Dict{Int,Float64}() for _ in 0:3]
+        @test !PH._alpha_fused_grades!(dicts, reshape([4, 3, 2, 1], 4, 1), sample)
+        @test all(isempty, dicts)
+        for i in 1:1050
+            dicts[1][i] = 0.0
+        end
+        for i in 20:20:1050, j in 1:7:i-1
+            dicts[2][PH.index((i, j))] = 1.0
+        end
+        old, packed = PH._adjacency_matrix(dicts), PH._alpha_adjacency_matrix(dicts)
+        @test old.colptr == packed.colptr
+        @test old.rowval == packed.rowval
+        @test old.nzval == packed.nzval
+    end
+
+    @testset "Complete Alpha Cartesian grid certificate" begin
+        PH = TDARipserer
+        points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]
+        ranks = PH._alpha_cartesian_ranks(points)
+        @test ranks !== nothing
+        @test first(ranks) == SA[1, 1, 1]
+        @test last(ranks) == SA[8, 8, 16]
+        points[2] = points[1]
+        @test PH._alpha_cartesian_ranks(points) === nothing
     end
 
     @testset "Planar sites in three-dimensional coordinates" begin
