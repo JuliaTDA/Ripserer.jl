@@ -871,9 +871,9 @@ function _cubical_3d_diagrams(f, cutoff, verbose, field, dim_max, keys=nothing, 
 end
 
 function _cubical_2d_diagrams(filtration, cutoff, field, dim_max, cubemap)
-    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap)
-    result = [_cubical_diagram(filtration, field, 0, h0),
-              _cubical_diagram(filtration, field, 1, h1)]
+    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap, Val(true))
+    result = [_cubical_image_diagram(filtration, field, Val(0), h0),
+              _cubical_image_diagram(filtration, field, Val(1), h1)]
     for d in 2:dim_max
         push!(result, _backend_diagram(filtration, field, d, PersistenceInterval[]))
     end

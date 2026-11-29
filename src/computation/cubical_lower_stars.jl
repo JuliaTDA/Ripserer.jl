@@ -342,14 +342,72 @@ function _sort_cubical_lower_stars!(events, data, keys)
     return events
 end
 
-function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, events) where {T}
+# The image path uses Int32 vertex IDs. Their unused high bits leave
+# room for the axis of the incident edge in a single word.
+struct _CubicalImagePair{T}
+    cells::UInt64
+    death_grade::T
+end
+
+@inline function _record_image_pair!(pairs::Vector{_CubicalImagePair{T}}, grid, first, last,
+                                     axis, birth_grade, death_grade, dim) where {T}
+    cells = (UInt64(first) << 33) | (UInt64(last) << 2) | UInt64(axis - 1)
+    push!(pairs, _CubicalImagePair(cells, death_grade))
+    return nothing
+end
+
+@inline function _record_image_pair!(intervals::Vector{PersistenceInterval}, grid,
+                                     first, last, axis, birth_grade::T, death_grade::T,
+                                     dim) where {T}
+    push!(intervals, _image_interval(grid, first, last, axis, birth_grade, death_grade, dim))
+    return nothing
+end
+
+@inline function _image_interval(grid, first, last, axis, birth_grade::T, death_grade::T,
+                                 ::Val{D}) where {T,D}
+    offset = CartesianIndex(1, 1)
+    @inbounds root = 2 * grid[first] - offset
+    if D == 1
+        root += _CUBICAL_AXES_2D[axis]
+    end
+    bs = Cube{D,T,2}(root, birth_grade)
+    if iszero(last)
+        return PersistenceInterval(Float64(birth_grade), Inf,
+                                   (birth_simplex=bs, death_simplex=nothing))
+    end
+    @inbounds root = 2 * grid[last]
+    if D == 0
+        root += _CUBICAL_AXES_2D[axis] - offset
+    end
+    ds = Cube{D+1,T,2}(root, death_grade)
+    return PersistenceInterval(Float64(birth_grade), Float64(death_grade),
+                               (birth_simplex=bs, death_simplex=ds))
+end
+
+@inline _image_birth_cell(pair) = Int32(pair.cells >>> 33)
+@inline _image_death_cell(pair) = Int32((pair.cells >>> 2) & UInt64(typemax(Int32)))
+
+@inline function _image_interval(data, grid, pair::_CubicalImagePair, dimension)
+    first, last = _image_birth_cell(pair), _image_death_cell(pair)
+    axis = Int(pair.cells & 3) + 1
+    @inbounds grade = data[first]
+    return _image_interval(grid, first, last, axis, grade, pair.death_grade, dimension)
+end
+
+@inline function _image_pair_duration(data, pair)
+    @inbounds birth_grade = Float64(data[_image_birth_cell(pair)])
+    death_grade = iszero(_image_death_cell(pair)) ? Inf : Float64(pair.death_grade)
+    return death_grade - birth_grade
+end
+
+function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, events,
+                                    ::Type{R}=PersistenceInterval) where {T,R}
     data = f.data
     width = size(data, 1)
     grid = CartesianIndices(data)
     offsets = (-1, -width, 1, width)
-    off = CartesianIndex(1, 1)
     limit = threshold(f)
-    intervals = PersistenceInterval[]
+    intervals = R[]
     @inbounds for vertex in events
         flags = masks[vertex] & 0x0f
         iszero(flags) && continue
@@ -363,30 +421,27 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
             old, young = _older_vertex(data, root, other) ? (root, other) : (other, root)
             parent[young] = root = old
             if Float64(grade) - Float64(data[young]) > cutoff
-                bs = Cube{0,T,2}(2 * grid[young] - off, data[young])
-                ds = Cube{1,T,2}(2 * grid[vertex] - off + _CUBICAL_AXES_2D[axis], grade)
-                push!(intervals, PersistenceInterval(birth(bs), birth(ds); birth_simplex=bs, death_simplex=ds))
+                _record_image_pair!(intervals, grid, young, vertex, axis, data[young], grade, Val(0))
             end
         end
     end
     @inbounds for vertex in eachindex(parent)
         grade = data[vertex]
         parent[vertex] == vertex && grade <= limit && Inf - Float64(grade) > cutoff || continue
-        bs = Cube{0,T,2}(2 * grid[vertex] - off, grade)
-        push!(intervals, PersistenceInterval(grade, Inf; birth_simplex=bs, death_simplex=nothing))
+        _record_image_pair!(intervals, grid, vertex, 0, 1, grade, grade, Val(0))
     end
     return intervals
 end
 
-function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGrid, masks, events) where {T}
+function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGrid, masks, events,
+                                  ::Type{R}=PersistenceInterval) where {T,R}
     data = f.data
     width = Int32(size(data, 1))
     grid = CartesianIndices(data)
     parent, grades = dual.parent, dual.grades
     exterior = Int32(length(parent))
-    off = CartesianIndex(1, 1)
     limit = threshold(f)
-    intervals = PersistenceInterval[]
+    intervals = R[]
     @inbounds for vertex in Iterators.reverse(events)
         flags = masks[vertex] >>> 4
         iszero(flags) && continue
@@ -420,27 +475,57 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGri
             censored = d > limit
             death = censored ? Inf : d
             Float64(death) - Float64(grade) > cutoff || continue
-            bs = Cube{1,T,2}(2 * grid[vertex] - off + _CUBICAL_AXES_2D[axis], grade)
-            if censored
-                push!(intervals, PersistenceInterval(Float64(grade), Inf,
-                    (birth_simplex=bs, death_simplex=nothing)))
-            else
-                ds = Cube{2,T,2}(2 * grid[young - width - 1], d)
-                push!(intervals, PersistenceInterval(Float64(grade), Float64(d),
-                    (birth_simplex=bs, death_simplex=ds)))
-            end
+            cell = censored ? Int32(0) : young - width - Int32(1)
+            _record_image_pair!(intervals, grid, vertex, cell, axis, grade, d, Val(1))
         end
     end
     return intervals
 end
 
-function _cubical_lower_stars(filtration::Cubical{2}, cutoff, cubemap=filtration.cubemap)
+function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtration.cubemap,
+                              ::Val{Compact}=Val(false)) where {T,Compact}
     primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap)
     keys = _cubical_packed_keys(filtration, length(filtration.data))
     _sort_cubical_lower_stars!(events, filtration.data, keys)
-    h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events)
-    h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events)
+    # Keep the existing interval path for packed-grade images. Compact
+    # records target large floating images with many distinct grades.
+    records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
+        length(filtration.data) >= 65536 ? _CubicalImagePair{T} : PersistenceInterval
+    h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
+    h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
     return h0, h1
+end
+
+function _cubical_image_diagram(filtration, field, ::Val{D}, intervals) where {D}
+    return _cubical_diagram(filtration, field, D, intervals)
+end
+
+function _cubical_image_diagram(filtration, field, dimension::Val{D},
+                                 pairs::Vector{_CubicalImagePair{T}}) where {D,T}
+    data = filtration.data
+    grid = CartesianIndices(data)
+    intervals = Vector{PersistenceInterval}(undef, length(pairs))
+    if length(pairs) <= 1
+        @inbounds for i in eachindex(pairs)
+            intervals[i] = _image_interval(data, grid, pairs[i], dimension)
+        end
+    else
+        durations = [_image_pair_duration(data, pair) for pair in pairs]
+        # Accepted pairs have positive durations. Prefix ties are refined
+        # by the exact duration and discovery index before building metadata.
+        if length(durations) >= 65536
+            order = _ordered_cubical_float_words(eachindex(durations), durations, Val(false), Val(false))
+            @inbounds for i in eachindex(pairs)
+                intervals[i] = _image_interval(data, grid, pairs[order[i] % UInt32], dimension)
+            end
+        else
+            @inbounds for (i, j) in enumerate(sortperm(durations))
+                intervals[i] = _image_interval(data, grid, pairs[j], dimension)
+            end
+        end
+    end
+    return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),
+                              dim=D, field, filtration)
 end
 
 function _cubical_diagram(filtration, field, dimension, intervals)

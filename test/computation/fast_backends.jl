@@ -254,6 +254,27 @@ end
     end
 end
 
+@testset "Compact 2D cubical pairs retain exact interval order and locations" begin
+    rng = MersenneTwister(60283)
+    floating = rand(rng, Float32[-1.125, -0.0, 0.0, 0.57, 0.83, 1.1], 259, 255)
+    tied = [iseven(i + j) ? -0.668 : 0.789 for i in 1:370, j in 1:373]
+    cell_signature(c) = isnothing(c) ? nothing : (index(c), birth(c))
+    signature(d) = [(birth(bar), death(bar), cell_signature(birth_simplex(bar)),
+                     cell_signature(death_simplex(bar))) for bar in d]
+    for (data, threshold) in ((floating, 0.7f0), (tied, 0.789))
+        reference = Cubical(data; threshold)
+        @test isnothing(PH._cubical_packed_keys(reference, length(data)))
+        h0, h1 = PH._cubical_lower_stars(reference, 0.0)
+        if data === tied
+            @test length(h0) > 65536
+        end
+        expected = [PH._cubical_diagram(reference, PH.Mod{2}, 0, h0),
+                    PH._cubical_diagram(reference, PH.Mod{2}, 1, h1)]
+        actual = ripserer(Cubical, data; threshold, alg=:cubical_union_find)
+        @test isequal(map(signature, actual), map(signature, expected))
+    end
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)
