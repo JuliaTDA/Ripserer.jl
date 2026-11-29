@@ -870,6 +870,16 @@ function _cubical_3d_diagrams(f, cutoff, verbose, field, dim_max, keys=nothing, 
     return result
 end
 
+function _cubical_2d_diagrams(filtration, cutoff, field, dim_max, cubemap)
+    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap)
+    result = [_cubical_diagram(filtration, field, 0, h0),
+              _cubical_diagram(filtration, field, 1, h1)]
+    for d in 2:dim_max
+        push!(result, _backend_diagram(filtration, field, d, PersistenceInterval[]))
+    end
+    return result
+end
+
 function _ripserer(
     ::Val{:cubical_union_find}, filtration::Cubical{N}, cutoff, verbose, field, dim_max,
     reps, implicit
@@ -881,9 +891,7 @@ function _ripserer(
     end
     if N == 2 && dim_max >= 1 && all(>(1), size(filtration.data)) &&
         length(filtration.data) <= typemax(Int32) - size(filtration.data, 1) - 2
-        h0, h1 = _cubical_lower_stars(filtration, cutoff)
-        result = [_cubical_diagram(filtration, field, 0, h0),
-                  _cubical_diagram(filtration, field, 1, h1)]
+        return _cubical_2d_diagrams(filtration, cutoff, field, dim_max, filtration.cubemap)
     elseif N == 3 && dim_max >= 1 && implicit
         return _cubical_3d_diagrams(filtration, cutoff, verbose, field, dim_max)
     elseif N == 3 && dim_max >= 1
@@ -907,6 +915,22 @@ function _ripserer(
         push!(result, _backend_diagram(filtration, field, d, PersistenceInterval[]))
     end
     return result
+end
+
+_try_image_cubical(data, options, kwargs) = nothing
+
+function _try_image_cubical(data::Matrix{T}, options, kwargs) where {T<:Union{Float32,Float64,UInt8}}
+    8192 <= length(data) <= typemax(Int32) - size(data, 1) - 2 &&
+        all(>(1), size(data)) && options.field === Mod{2} &&
+        options.cutoff >= 0 && options.dim_max >= 1 &&
+        !any(d -> _reps(options.reps, d), 0:options.dim_max) || return nothing
+    isempty(kwargs) || keys(kwargs) == (:threshold,) || return nothing
+    all(isfinite, data) || return nothing
+    level = isempty(kwargs) ? maximum(data) : T(kwargs[:threshold])
+    isnan(level) && return nothing
+    filtration = Cubical{2,T,typeof(data)}(data, _CubicalImageMap(data), level)
+    index_overflow_check(filtration, options.field, options.dim_max)
+    return _cubical_2d_diagrams(filtration, options.cutoff, options.field, options.dim_max, nothing)
 end
 
 _try_byte_cubical(data, options, kwargs) = nothing

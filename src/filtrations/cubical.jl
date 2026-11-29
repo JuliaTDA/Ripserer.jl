@@ -260,6 +260,28 @@ function _materialize_cubemap(map::_CubicalRankMap{K,T}, vertex_shape) where {K,
     end
 end
 
+mutable struct _CubicalImageMap{T}
+    values::Matrix{T}
+    lock::ReentrantLock
+    expanded::Threads.Atomic{Bool}
+end
+
+function _CubicalImageMap(data::Matrix{T}) where {T}
+    # Keep the same snapshot as an eager cubemap if the caller edits data.
+    return _CubicalImageMap(copy(data), ReentrantLock(), Threads.Atomic{Bool}(false))
+end
+
+function _materialize_cubemap(map::_CubicalImageMap, _)
+    map.expanded[] && return map.values
+    return lock(map.lock) do
+        if !map.expanded[]
+            map.values = _cubemap(map.values)
+            map.expanded[] = true
+        end
+        return map.values
+    end
+end
+
 """
     Cubical{T, K} <: AbstractFiltration{CartesianIndex{K}, T}
 
@@ -295,7 +317,7 @@ julia> ripserer(Cubical(image))[2]
 """
 struct Cubical{K,T,A<:AbstractArray{T,K}} <: AbstractFiltration{CartesianIndex{K},T}
     data::A
-    cubemap::Union{A,_CubicalByteMap{K,T},_CubicalRankMap{K,T}}
+    cubemap::Union{A,_CubicalByteMap{K,T},_CubicalRankMap{K,T},_CubicalImageMap{T}}
     threshold::T
 end
 

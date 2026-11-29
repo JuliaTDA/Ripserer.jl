@@ -95,7 +95,7 @@ end
 # The reverse sweep changes parent links and leaves the birth grades intact.
 Base.copy(grid::_CubicalDualGrid) = _CubicalDualGrid(copy(grid.parent), grid.grades)
 
-function _prepare_cubical_lower_stars(filtration::Cubical{2,T}) where {T}
+function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtration.cubemap) where {T}
     data = filtration.data
     width, height = size(data)
     primal_parent = collect(Int32, 1:length(data))
@@ -108,7 +108,7 @@ function _prepare_cubical_lower_stars(filtration::Cubical{2,T}) where {T}
     dual_parent[(width * height + 2):exterior] .= exterior
     dual_parent[(2width + 1):width:(width * height + 1)] .= exterior
     grades = Vector{T}(undef, exterior)
-    map_width = size(filtration.cubemap, 1)
+    map_width = cubemap === nothing ? 2width - 1 : size(cubemap, 1)
     corners_in_map = (-1 - map_width, 1 - map_width, 1 + map_width, -1 + map_width)
     offsets = (-1, -width, 1, width)
     masks = zeros(UInt8, length(data))
@@ -136,7 +136,16 @@ function _prepare_cubical_lower_stars(filtration::Cubical{2,T}) where {T}
                 if i == target
                     # A square gets its grade only when it enters as a
                     # root at its latest vertex. The exterior has no grade.
-                    grades[squares[i + 1]] = filtration.cubemap[map_vertex + corners_in_map[i + 1]]
+                    square = squares[i + 1]
+                    grades[square] = if cubemap === nothing
+                        # Use the same order of maxima as the materialized
+                        # cubemap, including its treatment of signed zero.
+                        first = square - width - 1
+                        max(max(data[first], data[first + 1]),
+                            max(data[first + width], data[first + width + 1]))
+                    else
+                        cubemap[map_vertex + corners_in_map[i + 1]]
+                    end
                 else
                     dual_parent[squares[i + 1]] = squares[target + 1]
                 end
@@ -335,8 +344,8 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGri
     return intervals
 end
 
-function _cubical_lower_stars(filtration::Cubical{2}, cutoff)
-    primal, dual, masks, events = _prepare_cubical_lower_stars(filtration)
+function _cubical_lower_stars(filtration::Cubical{2}, cutoff, cubemap=filtration.cubemap)
+    primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap)
     keys = _cubical_packed_keys(filtration, length(filtration.data))
     _sort_cubical_lower_stars!(events, filtration.data, keys)
     h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events)

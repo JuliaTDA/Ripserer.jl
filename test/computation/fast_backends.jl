@@ -213,6 +213,30 @@ end
     @test isnothing(PH._cubical_packed_keys(Cubical(palette)))
 end
 
+@testset "Deferred cubemap for 2D lower-star sweeps" begin
+    rng = MersenneTwister(77472)
+    for data in (rand(rng, Float32[-1, -0.0, 0.0, 0.25, 1], 93, 91),
+                 rand(rng, Float64, 91, 93), rand(rng, UInt8, 91, 93))
+        threshold = eltype(data) === UInt8 ? UInt8(145) : eltype(data)(0.5)
+        options = (; alg=:cubical_union_find, dim_max=2, cutoff=0.15)
+        eager = Cubical(copy(data); threshold)
+        expected = ripserer(eager; options...)
+        actual = ripserer(Cubical, data; threshold, options...)
+        @test isequal(map(_simplex_signature, actual), map(_simplex_signature, expected))
+        filtration = actual[1].filtration
+        @test all(diagram -> diagram.filtration === filtration, actual)
+        @test filtration.data === data
+        storage = getfield(filtration, :cubemap)
+        @test storage isa PH._CubicalImageMap
+        @test !storage.expanded[]
+        fill!(data, zero(eltype(data)))
+        first = Threads.@spawn filtration.cubemap
+        second = Threads.@spawn filtration.cubemap
+        @test fetch(first) === fetch(second)
+        @test isequal(fetch(first), eager.cubemap)
+    end
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)

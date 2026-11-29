@@ -157,6 +157,8 @@ function ripserer(F::Type, args...; kwargs...)
     end
     start_time = time_ns()
     if F === Cubical && ripserer_kwargs.alg === :cubical_union_find && length(args) == 1
+        result = _try_image_cubical(args[1], ripserer_kwargs, filtration_kwargs)
+        result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
         result = _try_byte_cubical(args[1], ripserer_kwargs, filtration_kwargs)
         result === nothing || return _report_ripserer_time(result, start_time, ripserer_kwargs.verbose)
         result = _try_ranked_cubical(args[1], ripserer_kwargs, filtration_kwargs)
