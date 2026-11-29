@@ -150,16 +150,48 @@ function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) 
     256 <= n <= typemax(UInt16) && I <: Union{Int32,Int64,Int128} || return nothing
     matrix = adjacency_matrix(filtration)
     cutoff = threshold(filtration)
+    if n >= 8192 && Threads.nthreads() > 1
+        # The upper triangle grows with the column index. Split it by area
+        # so each worker scans about half of the matrix entries.
+        middle = Int(isqrt((Int64(n) * n) ÷ 2))
+        right_task, left = @sync begin
+            task = Threads.@spawn _collect_backward_edge_keys(matrix, cutoff, (middle + 1):n)
+            task, _collect_backward_edge_keys(matrix, cutoff, 2:middle)
+        end
+        return _merge_backward_edge_keys(left, fetch(right_task)::Vector{UInt64})
+    end
+    return _collect_backward_edge_keys(matrix, cutoff, 2:n)
+end
+
+function _collect_backward_edge_keys(matrix, cutoff, columns)
     keys = UInt64[]
     # Endpoint order (v, u) is the edge's simplex-index order. Store its
     # reverse along with the grade so the sort matches the simplex order on ties.
-    @inbounds for v in 2:n, u in 1:(v - 1)
+    @inbounds for v in columns, u in 1:(v - 1)
         weight = matrix[u, v]
         (iszero(weight) || weight > cutoff) && continue
         grade = _backward_float_order(ifelse(weight > -Inf32, weight, -Inf32))
         push!(keys, (UInt64(grade) << 32) | ~_pack_backward_endpoints(u, v))
     end
-    sort!(keys)
+    return sort!(keys)
+end
+
+function _merge_backward_edge_keys(left, right)
+    isempty(left) && return right
+    isempty(right) && return left
+    keys = Vector{UInt64}(undef, length(left) + length(right))
+    i, j, dest = 1, 1, 1
+    @inbounds while i <= length(left) && j <= length(right)
+        a, b = left[i], right[j]
+        take_left = a < b
+        keys[dest] = ifelse(take_left, a, b)
+        i += take_left
+        j += !take_left
+        dest += 1
+    end
+    remaining = length(left) - i + 1
+    copyto!(keys, dest, left, i, remaining)
+    copyto!(keys, dest + remaining, right, j, length(right) - j + 1)
     return keys
 end
 
