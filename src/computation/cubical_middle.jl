@@ -60,17 +60,39 @@ end
     return nothing
 end
 
+struct _CubicalColumnBuckets{K}
+    positions::Vector{Int32}
+    keys::K
+end
+
+@inline _cubical_column_mark(axis) = UInt8(1) << (3 - axis)
+
+@inline function _store_cubical_column!(columns, links, grades, edge, mask, axis)
+    @inbounds links[edge] = mask
+    push!(columns, edge)
+    return nothing
+end
+
+@inline function _store_cubical_column!(buckets::_CubicalColumnBuckets, links, grades, edge, mask, axis)
+    # The cofacet mask always excludes both directions parallel to the edge.
+    @inbounds begin
+        links[edge] = mask | _cubical_column_mark(axis)
+        buckets.positions[Int(_cubical_grade_key(buckets.keys, grades[edge])) + 1] += 1
+    end
+    return nothing
+end
+
 @inline function _register_cubical_column!(
     columns, links, grades, primal, dual, offsets, strides, shape,
     coordinates, edge, limit, ::Val{Axis}
 ) where {Axis}
     @inbounds begin
         mask = _cubical_cofacet_mask(dual, grades, limit, edge, Axis, coordinates, shape, offsets)
-        links[edge] = mask
         face, direction = _cubical_apparent_pair(grades, primal, offsets, strides, edge, Axis, mask)
         if iszero(face)
-            push!(columns, edge)
+            _store_cubical_column!(columns, links, grades, edge, mask, Axis)
         else
+            links[edge] = mask
             links[face] = direction
         end
     end
@@ -126,17 +148,24 @@ end
 end
 
 function _cubical_columns_in_cell_order(
-    filtration, primal, dual, grades, links=zeros(UInt8, length(grades))
+    filtration, primal, dual, grades, keys, links=zeros(UInt8, length(grades))
 )
+    # For large volumes, stream the marked columns out of the cofacet map.
+    # A short ID list avoids the extra map scan on smaller volumes.
+    if length(filtration.data) >= (1 << 22)
+        buckets = _CubicalColumnBuckets(_cubical_positions(keys), keys)
+        return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, buckets)
+    end
+    return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, Int32[])
+end
+
+function _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, columns)
     sx, sy, sz = size(filtration.cubemap)
     strides = (1, sx, sx * sy)
     offsets = (-strides[3], -strides[2], -1, 1, strides[2], strides[3])
     shape = size(filtration.data)
-    columns = Int32[]
     limit = threshold(filtration)
-    # Scan consecutive linear IDs, using alternating bit positions for
-    # the edge axis of each line. The counting sort can then keep ties in
-    # this order without storing the cell ID in the sort key.
+    # Visit candidate edges in consecutive lines for stable grade buckets.
     chunks = primal.chunks
     @inbounds for z in 1:sz, y in 1:sy
         iseven(y) && iseven(z) && continue
@@ -153,25 +182,52 @@ function _cubical_columns_in_cell_order(
                                       base, sx, py, pz, offsets, strides, shape, limit, Val(1))
         end
     end
-    return columns, links, offsets
+    return _cubical_bucket_columns!(columns, grades, links, sx, sy, sz, keys), links, offsets
 end
 
-function _cubical_bucket_columns(columns, grades, keys)
-    positions = _cubical_positions(keys)
-    @inbounds for id in columns
-        positions[Int(_cubical_grade_key(keys, grades[id])) + 1] += 1
-    end
+function _cubical_bucket_starts!(positions)
     first = 1
     @inbounds for grade in length(positions):-1:1
         count = positions[grade]
         positions[grade] = first
         first += count
     end
+    return first - 1
+end
+
+function _cubical_bucket_columns!(columns::Vector{Int32}, grades, links, sx, sy, sz, keys)
+    positions = _cubical_positions(keys)
+    @inbounds for id in columns
+        positions[Int(_cubical_grade_key(keys, grades[id])) + 1] += 1
+    end
+    _cubical_bucket_starts!(positions)
     sorted = similar(columns)
     @inbounds for id in columns
         slot = Int(_cubical_grade_key(keys, grades[id])) + 1
         sorted[positions[slot]] = id
         positions[slot] += 1
+    end
+    return sorted
+end
+
+function _cubical_bucket_columns!(buckets::_CubicalColumnBuckets, grades, links, sx, sy, sz, keys)
+    positions = buckets.positions
+    # Restore each mask when emitting its column. Consecutive cell IDs
+    # preserve the original order of equal grades.
+    sorted = Vector{Int32}(undef, _cubical_bucket_starts!(positions))
+    @inbounds for z in 1:sz, y in 1:sy
+        iseven(y) && iseven(z) && continue
+        axis = iseven(z) ? 3 : iseven(y) ? 2 : 1
+        mark = _cubical_column_mark(axis)
+        base = (z - 1) * sx * sy + (y - 1) * sx
+        for id in (base + (axis == 1 ? 2 : 1)):2:(base + sx)
+            link = links[id]
+            iszero(link & mark) && continue
+            links[id] = link ⊻ mark
+            slot = Int(_cubical_grade_key(keys, grades[id])) + 1
+            sorted[positions[slot]] = id
+            positions[slot] += 1
+        end
     end
     return sorted
 end

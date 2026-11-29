@@ -597,8 +597,7 @@ end
 function _cubical_sorted_columns(
     filtration, primal::BitArray, dual, grades, keys::Union{_CubicalPackedKeys,_CubicalRankKeys}
 )
-    columns, links, offsets = _cubical_columns_in_cell_order(filtration, primal, dual, grades)
-    return _cubical_bucket_columns(columns, grades, keys), links, offsets
+    return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys)
 end
 
 _cubical_tree_rows(filtration, dual, grades, keys, ::Val=Val(false)) =
@@ -678,10 +677,9 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
         if length(rows) <= _CUBICAL_GRADE_MASK
             # The row order is complete before column assembly writes links.
             packed = _CubicalGradeWords(grades)
-            columns, links, offsets = _cubical_columns_in_cell_order(
-                filtration, primal, dual, packed, _CubicalLinkWords(grades)
+            plan = _cubical_columns_in_cell_order(
+                filtration, primal, dual, packed, keys, _CubicalLinkWords(grades)
             )
-            plan = (_cubical_bucket_columns(columns, packed, keys), links, offsets)
             return _reduce_cubical_middle_tree(
                 filtration, cutoff, verbose, primal, dual, keys, levels, output,
                 packed, plan, rows, packed, width

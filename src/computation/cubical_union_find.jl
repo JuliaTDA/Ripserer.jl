@@ -294,15 +294,17 @@ function _append_cubical_primal_roots!(out::_CubicalForestPairs{0}, data, parent
     return out
 end
 
-function _cubical_candidate_groups(scan::F, keys::_CubicalPackedKeys, ::Val{Descending}) where {F,Descending}
-    buckets = [UInt32[] for _ in 1:_cubical_level_count(keys)]
+function _cubical_candidate_groups(scan::F, keys::_CubicalPackedKeys, ::Val{Descending}, scratch) where {F,Descending}
+    buckets = isnothing(scratch) ? [UInt32[] for _ in 1:_cubical_level_count(keys)] :
+              scratch.groups
+    scratch === nothing || foreach(empty!, buckets)
     scan() do grade, code
         @inbounds push!(buckets[_cubical_grade_key(keys, grade) + 1], code)
     end
     return Descending ? Iterators.reverse(buckets) : buckets
 end
 
-function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descending}) where {F,Descending}
+function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descending}, ::Nothing) where {F,Descending}
     # Each scan uses the same local roots and visitation order. Count once,
     # then put the identifiers in a single vector in stable grade order.
     positions = _cubical_positions(keys)
@@ -327,7 +329,7 @@ function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descen
 end
 
 function _cubical_primal_buckets!(
-    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels, intervals
+    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels, intervals, scratch
 )
     nx = size(f.data, 1)
     sx, sy, sz = size(f.cubemap)
@@ -337,7 +339,7 @@ function _cubical_primal_buckets!(
     @inbounds for vertex in eachindex(parent)
         parent[vertex] = _cubical_root!(parent, Int32(vertex))
     end
-    groups = _cubical_candidate_groups(keys, Val(false)) do visit
+    groups = _cubical_candidate_groups(keys, Val(false), scratch) do visit
         # Visit all edges in descending linear cell order, the tie-break of
         # the primal sweep. Each bucket has that order on insertion.
         @inbounds for z in sz:-1:1, y in sy:-1:1
@@ -392,7 +394,7 @@ end
     return false
 end
 
-function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
+function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothing, intervals=PersistenceInterval[], scratch=nothing) where {T}
     data = vec(f.data)
     grades = vec(f.cubemap)
     grid = CartesianIndices(f.data)
@@ -403,7 +405,7 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
     strides = (1, nx, nx * ny)
     cstrides = (1, sx, sx * sy)
     limit = threshold(f)
-    parent = collect(Int32(1):Int32(length(data)))
+    parent = _cubical_forest_parents(length(data), scratch)
 
     # Preserve the axis and sign order for the local zero pairs.
     @inbounds for z in 1:nz, y in 1:ny, x in 1:nx
@@ -418,7 +420,7 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(parent) <= (typemax(UInt32) >>> 2)
         intervals = _cubical_primal_buckets!(f, data, grades, parent, forest, grid, cells,
-            strides, cstrides, cutoff, keys, levels, intervals)
+            strides, cstrides, cutoff, keys, levels, intervals, scratch)
         return _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cutoff, levels)
     end
 
@@ -631,7 +633,7 @@ end
 end
 
 function _cubical_dual_buckets!(
-    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals
+    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch
 )
     shape = size(top)
     wx, wy, wz = shape
@@ -641,7 +643,7 @@ function _cubical_dual_buckets!(
     @inbounds for id in Int32(1):(exterior - Int32(1))
         parent[id] = _cubical_root!(parent, id)
     end
-    groups = _cubical_candidate_groups(keys, Val(true)) do visit
+    groups = _cubical_candidate_groups(keys, Val(true), scratch) do visit
         @inbounds for z in 1:wz, y in 1:wy, x in 1:wx
             c = (x, y, z)
             id = x + (y - 1) * wx + (z - 1) * dstride[3]
@@ -708,7 +710,7 @@ end
     return false
 end
 
-function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, levels=nothing, intervals=PersistenceInterval[]) where {T}
+function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, levels=nothing, intervals=PersistenceInterval[], scratch=nothing) where {T}
     wx, wy, wz = shape
     sx, sy, _ = size(f.cubemap)
     row = sx * sy
@@ -719,7 +721,7 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     cube = vec(f.cubemap)
     grades = vec([f.cubemap[2 * x] for x in top])
     exterior = Int32(length(top) + 1)
-    parent = collect(Int32(1):exterior)
+    parent = _cubical_forest_parents(Int(exterior), scratch)
 
     # Use linear strides in both scans. The packed face ordinal still
     # follows the top-cell traversal and the original directional order.
@@ -734,7 +736,7 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(top) <= typemax(UInt32) >>> 4
         return _cubical_dual_buckets!(
-            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals
+            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch
         )
     end
 
@@ -791,14 +793,35 @@ end
 
 _cubical_parallel_volume(f) = Threads.nthreads() > 1 && length(f.data) >= (1 << 19)
 
+struct _CubicalForestScratch
+    parent::Vector{Int32}
+    groups::Vector{Vector{UInt32}}
+end
+
+_cubical_forest_scratch(keys::_CubicalPackedKeys) =
+    _CubicalForestScratch(Int32[], [UInt32[] for _ in 1:_cubical_level_count(keys)])
+
+_cubical_forest_parents(n, ::Nothing) = collect(Int32(1):Int32(n))
+
+function _cubical_forest_parents(n, scratch::_CubicalForestScratch)
+    parent = resize!(scratch.parent, n)
+    @inbounds @simd for i in 1:n
+        parent[i] = Int32(i)
+    end
+    return parent
+end
+
 function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, parallel,
                            keys=nothing, levels=nothing,
                            buffers=(PersistenceInterval[], PersistenceInterval[]))
     intervals0, intervals2 = buffers
+    # Serial byte sweeps need their parent and bucket storage at different
+    # times. Keep the shared buffers local to this persistence call.
+    scratch = !parallel && keys isa _CubicalPackedKeys ? _cubical_forest_scratch(keys) : nothing
     h0() = isnothing(keys) ? _cubical_h0(f, cutoff, primal) :
-           _cubical_h0_linear(f, cutoff, primal, keys, levels, intervals0)
+           _cubical_h0_linear(f, cutoff, primal, keys, levels, intervals0, scratch)
     h2() = isnothing(keys) ? _cubical_dual(f, dual_cutoff, dual) :
-           _cubical_dual_linear(f, dual_cutoff, dual, size(f.data) .- 1, keys, levels, intervals2)
+           _cubical_dual_linear(f, dual_cutoff, dual, size(f.data) .- 1, keys, levels, intervals2, scratch)
     if parallel
         # The forests mark separate masks and both read the same grades.
         h0_task, top = @sync begin

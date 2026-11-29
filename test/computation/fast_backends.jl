@@ -620,6 +620,11 @@ end
         columns, links, offsets = PH._cubical_middle_columns(f, primal, dual)
         PH._sort_cubical_middle_columns!(columns, grades, keys)
         @test PH._cubical_sorted_columns(f, primal, dual, grades, keys) == (columns, links, offsets)
+        buckets = PH._CubicalColumnBuckets(PH._cubical_positions(keys), keys)
+        streaming = PH._cubical_columns_in_cell_order(
+            f, primal, dual, grades, keys, zeros(UInt8, length(grades)), buckets
+        )
+        @test streaming == (columns, links, offsets)
         tree = PH._cubical_middle_tree(f, 0, false, primal, dual, keys)
         heap = PH._cubical_middle(f, 0, false, primal, dual, nothing, Int)
         @test _simplex_signature(tree) == _simplex_signature(heap)
@@ -705,13 +710,13 @@ end
     ranks = rand(rng, UInt32(1):UInt32(48), 23, 19, 21)
     levels = [(i - 1)^2 / 7 - 31 for i in 1:48]
     encoding = PH._CubicalRankKeys(length(levels))
-    for limit in (UInt32(17), UInt32(48))
+    for limit in (UInt32(17), UInt32(48)), parallel in (false, true)
         f = Cubical(ranks; threshold=limit)
         original = Cubical(levels[ranks]; threshold=levels[limit])
         primal = falses(size(f.cubemap))
         dual = copy(primal)
         expected_primal, expected_dual = copy(primal), copy(dual)
-        h0, h2 = PH._cubical_forests!(f, 0.125, 0.125, primal, dual, true, encoding, levels)
+        h0, h2 = PH._cubical_forests!(f, 0.125, 0.125, primal, dual, parallel, encoding, levels)
         reference_h0 = PH._cubical_h0(original, 0.125, expected_primal, nothing)
         reference_h2 = PH._cubical_dual(original, 0.125, expected_dual, nothing, size(ranks) .- 1, nothing)
         @test primal == expected_primal
