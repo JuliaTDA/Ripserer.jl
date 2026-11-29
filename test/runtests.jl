@@ -33,6 +33,11 @@ end
     include("computation/planar_rips_h1.jl")
     include("computation/planar_convex_h1.jl")
 end
+if VERSION >= v"1.10" && !isnothing(Base.find_package("AbstractAlgebra"))
+    @safetestset "planar one-loop types" begin
+        include("computation/planar_one_loop_type.jl")
+    end
+end
 @safetestset "planar Moore types" begin
     include("computation/planar_moore_type.jl")
 end

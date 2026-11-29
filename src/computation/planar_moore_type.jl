@@ -113,3 +113,33 @@ function planar_moore_type(points::AbstractVector; squared_cutoff)
         isempty(points) ? Vector{Int}[] : connected_components(SimpleGraph(adjacency))
     return [_planar_moore_component(adjacency, vertices) for vertices in components]
 end
+
+"""
+    planar_one_loop_type(points; squared_cutoff)
+
+Decide whether a planar Rips component with one independent loop and a certified
+three-dimensional homotopy model is homotopy equivalent to a wedge of spheres.
+Load both `TDARipserer` and `AbstractAlgebra` on Julia 1.10 or later. The input
+and closed squared distance convention agree with `planar_moore_type`.
+
+Each component record gives its original `vertices`, `first_betti` and
+`induced_octahedron` (three opposite pairs of original sites, when present).
+A `dimension_certificate` of `:octahedron_free` applies directly to the input.
+With an induced octahedron, `:folded_dimension` means that after dominated
+vertices were removed the remaining graph has no five-vertex clique.
+
+For a component with first Betti number one and either dimension certificate,
+`is_wedge` is a Boolean. When true, `decomposition` counts circles, two-spheres
+and three-spheres. When false, `obstruction.characteristic` and
+`obstruction.coefficients` describe a common factor of maximal twisted boundary
+minors over the rationals (characteristic zero) or a finite prime field. Coefficients
+are in increasing degree order. An empty coefficient vector means all these minors
+vanish in that characteristic. With either hypothesis missing, `is_wedge`,
+`obstruction` and `decomposition` are `nothing`.
+
+The method constructs a primitive integral cocycle, reduces the third simplicial
+boundary of the cyclic cover over the integral Laurent ring, and tests its maximal-rank
+minor ideal. The number of minors and trial division of integer denominators can be
+expensive even on finite inputs.
+"""
+function planar_one_loop_type end

@@ -79,6 +79,19 @@ constants in the geometric construction make `backend=:auto` the practical defau
 planar_edge_link
 ```
 
+## Wedge decisions for components with one loop
+
+```@docs
+planar_one_loop_type
+```
+
+```julia
+using AbstractAlgebra, TDARipserer
+square = [(0, 0), (1, 0), (1, 1), (0, 1)]
+only(planar_one_loop_type(square; squared_cutoff=1)).decomposition
+# (circles=1, two_spheres=0, three_spheres=0)
+```
+
 ## Moore decompositions at a fixed planar cutoff
 
 ```@docs
