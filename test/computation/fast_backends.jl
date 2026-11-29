@@ -886,6 +886,47 @@ end
     @test_throws ArgumentError EdgeCollapsedRips(D; backend=:backward, passes=0)
 end
 
+@testset "Local native Rips indices preserve wide public metadata" begin
+    @test PH._component_index_type(Int128, 8192, 3) === Int64
+    @test PH._component_index_type(Int128, 8193, 3) === Int128
+    @test PH._component_index_type(Int128, 8192, 4) === Int128
+    D = fill(8f0, 8, 8)
+    for i in axes(D, 1)
+        D[i, i] = 0
+    end
+    for (a, b, c, d) in ((1, 3, 5, 7), (2, 4, 6, 8))
+        for (u, v) in ((a, b), (b, c), (c, d), (d, a))
+            D[u, v] = D[v, u] = 1
+        end
+        D[a, c] = D[c, a] = 2
+    end
+    filtration = EdgeCollapsedRips{Int128}(D; threshold=2f0, backend=:backward, passes=3)
+    reps = 0:1
+    serial = ripserer(filtration; dim_max=3, reps)
+    actual = PH._component_cohomology(filtration, 0, Mod{2}, 3, reps)
+    wide = PH._component_cohomology(filtration, 0, Mod{2}, 4, reps)
+    @test length(actual[2]) == 2
+    @test all(bar -> death(bar) == 2f0, actual[2])
+    @test _simplex_signature.(actual) == _simplex_signature.(wide[1:4])
+    if Threads.nthreads() > 1
+        diagrams = ripserer(filtration; dim_max=3, reps, alg=:parallel_cohomology)
+        @test _simplex_signature.(diagrams) == _simplex_signature.(actual)
+    end
+    for (d, (a, b)) in enumerate(zip(actual, serial))
+        @test sort(_simplex_signature(a)) == sort(_simplex_signature(b))
+        by_birth = Dict(index(birth_simplex(bar)) => bar for bar in b)
+        for bar in a
+            @test index(birth_simplex(bar)) isa Int128
+            @test isnothing(death_simplex(bar)) || index(death_simplex(bar)) isa Int128
+            if d <= 2
+                rep = representative(bar)
+                reference = representative(by_birth[index(birth_simplex(bar))])
+                @test rep == reference && typeof(rep) === typeof(reference)
+            end
+        end
+    end
+end
+
 @testset "Iterated backward collapse preserves tied edge order" begin
     for (T, n, threshold) in ((Int, 24, 4), (Float32, 144, 5.0f0))
         grades = rand(MersenneTwister(305), -2:5, n, n)

@@ -175,31 +175,40 @@ function _collapsed_component_vertices(rips::EdgeCollapsedRips)
     return sort!(collect(values(components)); by=first)
 end
 
-_global_rips_cell(::Nothing, _) = nothing
+_global_rips_cell(::Nothing, _, ::Type) = nothing
 
-function _global_rips_cell(cell::Simplex{D,T,I}, ids) where {D,T,I}
+function _global_rips_cell(cell::Simplex{D,T}, ids, ::Type{I}) where {D,T,I}
     global_vertices = map(v -> I(ids[v]), vertices(cell))
     result = Simplex{D,T,I}(index(global_vertices), birth(cell))
     return sign(cell) < 0 ? -result : result
 end
 
-function _global_rips_representative(rep::Chain{F,S}, ids) where {F,S}
+function _global_rips_representative(rep::Chain{F,Simplex{D,T,J}}, ids, ::Type{I}) where {F,D,T,J,I}
+    S = Simplex{D,T,I}
     return Chain{F,S}(map(rep) do element
-        ChainElement{S,F}(_global_rips_cell(simplex(element), ids), coefficient(element))
+        ChainElement{S,F}(_global_rips_cell(simplex(element), ids, I), coefficient(element))
     end)
 end
 
-_global_rips_representative(rep::AbstractVector, ids) = map(s -> _global_rips_cell(s, ids), rep)
+function _global_rips_representative(rep::AbstractVector, ids, ::Type{I}) where {I}
+    return map(s -> _global_rips_cell(s, ids, I), rep)
+end
 
-function _global_rips_interval(bar, ids)
-    bs = _global_rips_cell(birth_simplex(bar), ids)
-    ds = _global_rips_cell(death_simplex(bar), ids)
+function _global_rips_interval(bar, ids, ::Type{I}) where {I}
+    bs = _global_rips_cell(birth_simplex(bar), ids, I)
+    ds = _global_rips_cell(death_simplex(bar), ids, I)
     if hasproperty(bar, :representative)
-        rep = _global_rips_representative(representative(bar), ids)
+        rep = _global_rips_representative(representative(bar), ids, I)
         return PersistenceInterval(birth(bar), death(bar); birth_simplex=bs, death_simplex=ds,
                                    representative=rep)
     end
     return PersistenceInterval(birth(bar), death(bar); birth_simplex=bs, death_simplex=ds)
+end
+
+function _component_index_type(::Type{I}, n, dim_max) where {I}
+    # This bound leaves room for all binomial products in dimension four and
+    # for the next exponential-search bound when decoding those simplices.
+    return I === Int128 && n <= 8192 && dim_max <= 3 ? Int64 : I
 end
 
 function _component_cohomology(rips::EdgeCollapsedRips{I,T}, cutoff, field, dim_max, reps) where {I,T}
@@ -209,13 +218,14 @@ function _component_cohomology(rips::EdgeCollapsedRips{I,T}, cutoff, field, dim_
     Threads.@threads for i in eachindex(components)
         ids = components[i]
         # Sorted vertex IDs preserve simplex order within the component.
-        local_rips = EdgeCollapsedRips{I,T}(rips.adj[ids, ids], threshold(rips))
+        local_index = _component_index_type(I, length(ids), dim_max)
+        local_rips = EdgeCollapsedRips{local_index,T}(rips.adj[ids, ids], threshold(rips))
         parts[i] = _cohomology(local_rips, cutoff, false, field, dim_max, reps, true, false)
     end
     return map(0:dim_max) do d
         bars = PersistenceInterval[]
         for (ids, diagrams) in zip(components, parts), bar in diagrams[d + 1]
-            push!(bars, _global_rips_interval(bar, ids))
+            push!(bars, _global_rips_interval(bar, ids, I))
         end
         return _backend_diagram(rips, field, d, bars)
     end
