@@ -77,14 +77,14 @@ function _vine_values(simplices)
     return values
 end
 
-function _reduce_binary_columns!(reduced, basis)
-    owner = Dict{Int,Int}()
+function _reduce_binary_columns!(reduced, basis, owner=zeros(Int, length(reduced)))
+    fill!(owner, 0)
     additions = 0
     for j in eachindex(reduced)
         while !isempty(reduced[j])
             low = maximum(reduced[j])
-            if haskey(owner, low)
-                i = owner[low]
+            i = owner[low]
+            if !iszero(i)
                 symdiff!(reduced[j], reduced[i])
                 symdiff!(basis[j], basis[i])
                 additions += 1
@@ -98,14 +98,32 @@ function _reduce_binary_columns!(reduced, basis)
 end
 
 function _vine_pairs(state)
-    deaths = Dict(maximum(c) => j for (j, c) in enumerate(state.reduced) if !isempty(c))
+    deaths = zeros(Int, length(state.reduced))
+    for (j, column) in enumerate(state.reduced)
+        isempty(column) || (deaths[maximum(column)] = j)
+    end
+    return _vine_pairs(state, deaths)
+end
+
+function _vine_pairs(state, deaths)
     return [(birth=state.simplices[i],
-             death=haskey(deaths, i) ? state.simplices[deaths[i]] : nothing,
+             death=iszero(deaths[i]) ? nothing : state.simplices[deaths[i]],
              dimension=length(state.simplices[i]) - 1)
             for i in eachindex(state.reduced) if isempty(state.reduced[i]) &&
                 length(state.simplices[i]) - 1 <= state.dim_max]
 end
 _vine_key(pair) = (pair.birth, pair.death)
+
+struct _VineInterpolation
+    start::Dict{_SimplexKey,Float64}
+    target::Dict{_SimplexKey,Float64}
+    alpha::Float64
+end
+
+function Base.getindex(values::_VineInterpolation, simplex)
+    start = values.start[simplex]
+    return start + values.alpha * (values.target[simplex] - start)
+end
 
 function _record_vines!(state, values, time; pairs=_vine_pairs(state),
                         ids=state.vine_ids, selected=nothing)
@@ -163,9 +181,9 @@ function _swap_rows!(column, i)
     end
 end
 
-function _vine_swap!(state, i)
+function _vine_swap!(state, i, owner, oldpairs)
     left, right = state.simplices[i], state.simplices[i + 1]
-    oldpairs, oldids = _vine_pairs(state), state.vine_ids
+    oldids = state.vine_ids
     additions = 0
     # Remove the only entry that would become subdiagonal after conjugation.
     if i in state.basis[i + 1]
@@ -184,38 +202,96 @@ function _vine_swap!(state, i)
     state.simplices[i], state.simplices[i + 1] = right, left
     # Only reduced columns affected by the transposition need additions. The
     # owner scan detects those collisions, retaining every unaffected column.
-    additions += _reduce_binary_columns!(state.reduced, state.basis)
-    newids = Dict{Tuple,Int}()
-    available = Set(values(oldids))
-    newpairs = _vine_pairs(state)
-    for pair in newpairs
-        key = _vine_key(pair)
-        if haskey(oldids, key)
-            newids[key] = oldids[key]
-            delete!(available, oldids[key])
+    additions += _reduce_binary_columns!(state.reduced, state.basis, owner)
+    newpairs = _vine_pairs(state, owner)
+    changed = if length(newpairs) == length(oldids) &&
+                 all(pair -> haskey(oldids, _vine_key(pair)), newpairs)
+        nothing
+    else
+        newids = Dict{Tuple,Int}()
+        available = Set(values(oldids))
+        for pair in newpairs
+            key = _vine_key(pair)
+            if haskey(oldids, key)
+                newids[key] = oldids[key]
+                delete!(available, oldids[key])
+            end
         end
+        swapped_dimension = length(left) - 1
+        for pair in newpairs
+            key = _vine_key(pair)
+            haskey(newids, key) && continue
+            # At a same-dimensional cell swap, H_d birth endpoints cross and
+            # H_(d-1) death endpoints cross. Continue along the other endpoint.
+            candidates = [old for old in oldpairs if oldids[_vine_key(old)] in available &&
+                old.dimension == pair.dimension &&
+                (pair.dimension == swapped_dimension ? old.death == pair.death : old.birth == pair.birth)]
+            isempty(candidates) && error("cannot continue vine through adjacent transposition")
+            chosen = first(candidates)
+            newids[key] = oldids[_vine_key(chosen)]
+            delete!(available, newids[key])
+        end
+        isempty(available) || error("vine count changed on a fixed complex")
+        state.vine_ids = newids
+        Set(oldids[key] for key in keys(oldids)
+            if !haskey(newids, key) || newids[key] != oldids[key])
     end
-    swapped_dimension = length(left) - 1
-    for pair in newpairs
-        key = _vine_key(pair)
-        haskey(newids, key) && continue
-        # At a same-dimensional cell swap, H_d birth endpoints cross and
-        # H_(d-1) death endpoints cross. Continue along the other endpoint.
-        candidates = [old for old in oldpairs if oldids[_vine_key(old)] in available &&
-            old.dimension == pair.dimension &&
-            (pair.dimension == swapped_dimension ? old.death == pair.death : old.birth == pair.birth)]
-        isempty(candidates) && error("cannot continue vine through adjacent transposition")
-        chosen = first(candidates)
-        newids[key] = oldids[_vine_key(chosen)]
-        delete!(available, newids[key])
-    end
-    isempty(available) || error("vine count changed on a fixed complex")
-    state.vine_ids = newids
     state.transpositions += 1
     state.column_additions += additions
-    changed = Set(oldids[key] for key in keys(oldids)
-                  if !haskey(newids, key) || newids[key] != oldids[key])
-    return (; additions, previous_pairs=oldpairs, previous_ids=oldids, changed)
+    return (; additions, previous_pairs=oldpairs, previous_ids=oldids, newpairs, changed)
+end
+
+# Store unclamped crossing times up to the right endpoint. A leftmost search
+# among all entries due at the next time also handles crossings clamped to
+# the current time, including simultaneous ties.
+struct _VineCrossings
+    minima::Vector{Float64}
+    first_leaf::Int
+end
+
+function _vine_crossing(a, b, rank, start, target)
+    rank[a] > rank[b] || return Inf
+    slope = (target[a] - start[a]) - (target[b] - start[b])
+    iszero(slope) && return -Inf
+    t = (start[b] - start[a]) / slope
+    return isnan(t) ? Inf : min(t, 1.0)
+end
+
+function _VineCrossings(simplices, rank, start, target)
+    n = length(simplices)
+    first_leaf = nextpow(2, max(1, n - 1))
+    minima = fill(Inf, 2first_leaf - 1)
+    for i in 1:(n - 1)
+        minima[first_leaf + i - 1] = _vine_crossing(simplices[i], simplices[i + 1],
+            rank, start, target)
+    end
+    for i in (first_leaf - 1):-1:1
+        minima[i] = min(minima[2i], minima[2i + 1])
+    end
+    return _VineCrossings(minima, first_leaf)
+end
+
+function _next_vine_crossing(crossings::_VineCrossings, alpha)
+    minima, first_leaf = crossings.minima, crossings.first_leaf
+    minima[1] == Inf && error("no adjacent inversion in a changed filtration order")
+    due = max(alpha, minima[1])
+    i = 1
+    while i < first_leaf
+        child = 2i
+        i = minima[child] <= due ? child : child + 1
+    end
+    return clamp(minima[i], alpha, 1.0), i - first_leaf + 1
+end
+
+function _set_vine_crossing!(crossings::_VineCrossings, index, t)
+    minima = crossings.minima
+    i = crossings.first_leaf + index - 1
+    minima[i] = t
+    while i > 1
+        i >>>= 1
+        minima[i] = min(minima[2i], minima[2i + 1])
+    end
+    return nothing
 end
 
 """
@@ -256,32 +332,32 @@ function update_vineyard!(state::Vineyard, updates; time=state.time + 1)
     rank = Dict(s => i for (i, s) in enumerate(final_order))
     start = copy(state.values)
     alpha = 0.0
+    owner = zeros(Int, length(state.reduced))
+    pairs = _vine_pairs(state)
+    crossings = state.simplices == final_order ? nothing :
+        _VineCrossings(state.simplices, rank, start, target)
     while state.simplices != final_order
-        next_alpha, next_index = Inf, 0
-        for i in 1:(length(state.simplices) - 1)
-            a, b = state.simplices[i], state.simplices[i + 1]
-            rank[a] > rank[b] || continue
-            slope = (target[a] - start[a]) - (target[b] - start[b])
-            crossing = iszero(slope) ? alpha : (start[b] - start[a]) / slope
-            crossing = clamp(crossing, alpha, 1.0)
-            if crossing < next_alpha
-                next_alpha, next_index = crossing, i
-            end
-        end
-        next_index > 0 || error("no adjacent inversion in a changed filtration order")
-        alpha = next_alpha
+        alpha, next_index = _next_vine_crossing(crossings, alpha)
         crossing_time = state.time + alpha * (time - state.time)
-        crossing_values = Dict(s => start[s] + alpha * (target[s] - start[s]) for s in keys(start))
         a, b = state.simplices[next_index], state.simplices[next_index + 1]
-        result = _vine_swap!(state, next_index)
-        _record_vines!(state, crossing_values, crossing_time;
-            pairs=result.previous_pairs, ids=result.previous_ids, selected=result.changed)
-        _record_vines!(state, crossing_values, crossing_time; selected=result.changed)
+        result = _vine_swap!(state, next_index, owner, pairs)
+        pairs = result.newpairs
+        if !isnothing(result.changed)
+            crossing_values = _VineInterpolation(start, target, alpha)
+            _record_vines!(state, crossing_values, crossing_time;
+                pairs=result.previous_pairs, ids=result.previous_ids, selected=result.changed)
+            _record_vines!(state, crossing_values, crossing_time; pairs, selected=result.changed)
+        end
         push!(state.swaps, (; time=crossing_time, left=a, right=b, column_additions=result.additions))
+        for i in max(1, next_index - 1):min(length(state.simplices) - 1, next_index + 1)
+            crossing = _vine_crossing(state.simplices[i], state.simplices[i + 1],
+                rank, start, target)
+            _set_vine_crossing!(crossings, i, crossing)
+        end
     end
     state.values = target
     state.time = Float64(time)
-    _record_vines!(state, target, state.time)
+    _record_vines!(state, target, state.time; pairs)
     return state
 end
 

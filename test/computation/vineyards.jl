@@ -79,3 +79,13 @@ end
         end
     end
 end
+
+@testset "Leftmost transposition at simultaneous crossings" begin
+    state = Vineyard([(i,) => 0.0 for i in 1:3]; dim_max=0)
+    update_vineyard!(state, [3.0, 2.0, 1.0]; time=1)
+    @test [(swap.time, swap.left, swap.right) for swap in state.swaps] ==
+        [(0.0, (1,), (2,)), (0.0, (1,), (3,)), (0.0, (2,), (3,))]
+    @test all(i -> state.vine_ids[((i,), nothing)] == i, 1:3)
+    @test all(vine -> [knot.time for knot in vine] == [0.0, 1.0], values(state.vines))
+    verify_factorization(state)
+end
