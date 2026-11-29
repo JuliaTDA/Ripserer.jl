@@ -99,3 +99,20 @@ include("zigzag_oracle.jl")
         end
     end
 end
+
+
+@testset "Cycle histories survive boundary deletion and reuse" begin
+    state = ZigzagPersistence(; initial=[(1, 2), (2, 3), (3, 4)], reps=true)
+    events = [:remove => (2, 3), :add => (1, 4), :add => (2, 3), :remove => (1, 2),
+              :remove => (3, 4), :add => (1, 2), :add => (3, 4), :remove => (1, 4)]
+    for event in events
+        push!(state, event)
+    end
+    h0, h1 = zigzag_diagrams(state)
+    @test [(birth(bar), death(bar)) for bar in h0] == [(0, Inf), (1, 2), (5, 6)]
+    @test [(birth(bar), death(bar)) for bar in h1] == [(3, 4), (7, 8)]
+    @test representative(h0[2])[1] == [(2,), (3,)]
+    @test representative(h0[3])[5] == [(1,), (2,)]
+    loop = [(1, 2), (1, 4), (2, 3), (3, 4)]
+    @test representative(h1[1])[3] == representative(h1[2])[7] == loop
+end

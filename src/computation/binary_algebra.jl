@@ -12,18 +12,22 @@ end
 _facets(vs::_SimplexKey) = length(vs) == 1 ? _SimplexKey[] :
     [_SimplexKey(Tuple(vs[j] for j in eachindex(vs) if j != i)) for i in eachindex(vs)]
 
-mutable struct _BinaryBasis
+mutable struct _BinaryBasis{P}
     columns::Dict{Int,Tuple{BitSet,BitSet}}
+    pivots::Vector{Int}
     additions::Int
+    prefix::P
 end
-_BinaryBasis() = _BinaryBasis(Dict{Int,Tuple{BitSet,BitSet}}(), 0)
+_BinaryBasis(prefix=nothing) = _BinaryBasis(Dict{Int,Tuple{BitSet,BitSet}}(), Int[], 0, prefix)
 
 function _binary_reduce(basis::_BinaryBasis, chain::BitSet)
     remainder, coefficients = copy(chain), BitSet()
     while !isempty(remainder)
         pivot = maximum(remainder)
-        haskey(basis.columns, pivot) || break
-        column, tags = basis.columns[pivot]
+        entry = isnothing(basis.prefix) ? nothing : get(basis.prefix.columns, pivot, nothing)
+        isnothing(entry) && (entry = get(basis.columns, pivot, nothing))
+        isnothing(entry) && break
+        column, tags = entry
         symdiff!(remainder, column)
         symdiff!(coefficients, tags)
         basis.additions += 1
@@ -34,9 +38,18 @@ end
 function _binary_insert!(basis::_BinaryBasis, chain::BitSet, tag::Int)
     remainder, coefficients = _binary_reduce(basis, chain)
     isempty(remainder) && return false
-    symdiff!(coefficients, BitSet([tag]))
-    basis.columns[maximum(remainder)] = remainder, coefficients
+    push!(coefficients, tag)
+    pivot = maximum(remainder)
+    basis.columns[pivot] = remainder, coefficients
+    push!(basis.pivots, pivot)
     return true
+end
+
+function _truncate_binary_basis!(basis::_BinaryBasis, keep)
+    while length(basis.pivots) > keep
+        delete!(basis.columns, pop!(basis.pivots))
+    end
+    return nothing
 end
 
 function _binary_basis(chains)

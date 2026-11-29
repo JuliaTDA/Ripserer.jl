@@ -53,9 +53,10 @@ mutable struct _ZigzagSpace
     cycles::Vector{BitSet}
     born::Vector{Int}
     basis::Union{Nothing,_BinaryBasis}
+    boundary_basis::Union{Nothing,_BinaryBasis}
     paths::Union{Nothing,Vector{_ZigzagChanges}}
 end
-_ZigzagSpace(reps) = _ZigzagSpace(BitSet[], BitSet[], BitSet[], Int[], nothing,
+_ZigzagSpace(reps) = _ZigzagSpace(BitSet[], BitSet[], BitSet[], Int[], nothing, nothing,
     reps ? _ZigzagChanges[] : nothing)
 
 """
@@ -128,20 +129,83 @@ function _zz_start_path!(state, space, t, chain; prepend=false)
     return nothing
 end
 
+function _zz_sorted_difference(a, b)
+    result = _SimplexKey[]
+    i = j = 1
+    @inbounds while i <= length(a) && j <= length(b)
+        if a[i] == b[j]
+            i += 1
+            j += 1
+        elseif isless(a[i], b[j])
+            push!(result, a[i])
+            i += 1
+        else
+            push!(result, b[j])
+            j += 1
+        end
+    end
+    append!(result, view(a, i:length(a)))
+    append!(result, view(b, j:length(b)))
+    return result
+end
+
 function _zz_add_path!(space, dest, src)
     isnothing(space.paths) && return
     a, b = space.paths[dest], space.paths[src]
     start = space.born[dest]
-    times = sort!(union(first.(a), filter(>=(start), first.(b))))
     changes = _ZigzagChanges()
-    for t in times
-        chain = sort!(symdiff(_zz_chain_at(a, t), _zz_chain_at(b, t)))
+    empty_chain = _SimplexKey[]
+    ia = 1
+    ib = searchsortedfirst(b, start => nothing; by=first)
+    left = empty_chain
+    right = ib == 1 ? empty_chain : last(b[ib - 1])
+    # Histories are ordered by change time, and each stored chain is sorted.
+    while ia <= length(a) || ib <= length(b)
+        ta = ia <= length(a) ? first(a[ia]) : typemax(Int)
+        tb = ib <= length(b) ? first(b[ib]) : typemax(Int)
+        t = min(ta, tb)
+        if ta == t && ia <= length(a)
+            left = last(a[ia])
+            ia += 1
+        end
+        if tb == t && ib <= length(b)
+            right = last(b[ib])
+            ib += 1
+        end
+        chain = _zz_sorted_difference(left, right)
         if isempty(changes) || chain != last(last(changes))
             push!(changes, t => chain)
         end
     end
     space.paths[dest] = changes
     return nothing
+end
+
+# Boundaries precede the homology generators in reduction order. Preserve
+# their reduced prefix when only the cycle list changes or a boundary appends.
+function _zz_reduction_basis!(state, space)
+    isnothing(space.basis) || return space.basis
+    if isempty(space.boundaries)
+        basis = _binary_basis(space.cycles)
+    else
+        prefix = space.boundary_basis
+        if isnothing(prefix)
+            space.boundary_basis = prefix = _BinaryBasis()
+        end
+        old_additions = prefix.additions
+        nb = length(space.boundaries)
+        for i in (length(prefix.pivots) + 1):nb
+            _binary_insert!(prefix, space.boundaries[i], i) || error("dependent boundary basis")
+        end
+        state.column_additions += prefix.additions - old_additions
+        # Read the unchanged boundary pivots through a shared prefix.
+        basis = _BinaryBasis(prefix)
+        for (i, cycle) in enumerate(space.cycles)
+            _binary_insert!(basis, cycle, nb + i) || error("dependent cycle basis")
+        end
+    end
+    state.column_additions += basis.additions
+    return space.basis = basis
 end
 
 function _zz_add!(state, vs, t)
@@ -166,14 +230,11 @@ function _zz_add!(state, vs, t)
     new_cycle = BitSet([id])
     if d > 0
         lower = _zz_space(state, d - 1)
-        if isnothing(lower.basis)
-            lower.basis = _binary_basis(vcat(lower.boundaries, lower.cycles))
-            state.column_additions += lower.basis.additions
-        end
-        before = lower.basis.additions
+        basis = _zz_reduction_basis!(state, lower)
+        before = basis.additions
         boundary = BitSet([state.active[f] for f in faces])
-        remainder, coordinates = _binary_reduce(lower.basis, boundary)
-        state.column_additions += lower.basis.additions - before
+        remainder, coordinates = _binary_reduce(basis, boundary)
+        state.column_additions += basis.additions - before
         isempty(remainder) || error("simplex boundary is outside the maintained cycle space")
         nb = length(lower.boundaries)
         homology = [i - nb for i in coordinates if i > nb]
@@ -245,8 +306,10 @@ function _zz_remove!(state, vs, t)
         removed = findfirst(c -> id in c, lower.fillers)
         isnothing(removed) && error("missing filling chain for removed negative simplex")
         chain, cycle = lower.fillers[removed], lower.boundaries[removed]
+        first_changed = removed
         for i in eachindex(lower.fillers)
             if i != removed && id in lower.fillers[i]
+                first_changed = min(first_changed, i)
                 symdiff!(lower.fillers[i], chain)
                 symdiff!(lower.boundaries[i], cycle)
                 state.column_additions += 2
@@ -254,6 +317,9 @@ function _zz_remove!(state, vs, t)
         end
         deleteat!(lower.fillers, removed)
         deleteat!(lower.boundaries, removed)
+        if !isnothing(lower.boundary_basis)
+            _truncate_binary_basis!(lower.boundary_basis, first_changed - 1)
+        end
         pushfirst!(lower.cycles, cycle)
         pushfirst!(lower.born, t)
         _zz_start_path!(state, lower, t, cycle; prepend=true)
