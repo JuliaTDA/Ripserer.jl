@@ -237,6 +237,23 @@ end
     end
 end
 
+@testset "Cubical row strips preserve lower-star inputs" begin
+    rng = MersenneTwister(13895)
+    for data in (rand(rng, Float32[-1, -0.0, 0.0, 0.25, 1], 515, 521),
+                 rand(rng, Float64, 521, 515), rand(rng, UInt8, 513, 513))
+        limit = eltype(data) === UInt8 ? UInt8(175) : eltype(data)(0.5)
+        filtration = Cubical(data; threshold=limit)
+        primal, dual, masks, events = PH._prepare_cubical_lower_stars(filtration)
+        p, d, m, e = PH._prepare_cubical_lower_stars(filtration, nothing)
+        @test p == primal
+        @test d.parent == dual.parent
+        @test m == masks
+        @test e == events
+        exterior = lastindex(dual.parent)
+        @test all(i -> i != dual.parent[i] || isequal(d.grades[i], dual.grades[i]), 1:(exterior - 1))
+    end
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)

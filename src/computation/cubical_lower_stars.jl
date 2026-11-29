@@ -95,64 +95,154 @@ end
 # The reverse sweep changes parent links and leaves the birth grades intact.
 Base.copy(grid::_CubicalDualGrid) = _CubicalDualGrid(copy(grid.parent), grid.grades)
 
-function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtration.cubemap) where {T}
-    data = filtration.data
+@inline function _cubical_lower_star_row_masks!(masks, data, first, last, y, width, height)
+    @inbounds if y == 1 || y == height
+        for x in 1:width
+            vertex = first + x - 1
+            masks[vertex] = _cubical_lower_star_mask(data, vertex, x, y, width, height)
+        end
+    else
+        masks[first] = _cubical_lower_star_mask(data, first, 1, y, width, height)
+        masks[last] = _cubical_lower_star_mask(data, last, width, y, width, height)
+        # Adjacent interior vertices compare the same linear offsets. A
+        # separate pass allows SIMD before the irregular projection writes.
+        @simd for v in (first + 1):(last - 1)
+            grade = data[v]
+            west = data[v - 1] <= grade
+            south = data[v - width] <= grade
+            east = data[v + 1] < grade
+            north = data[v + width] < grade
+            southwest = west & south & (data[v - width - 1] <= grade)
+            southeast = south & east & (data[v - width + 1] <= grade)
+            northeast = east & north & (data[v + width + 1] < grade)
+            northwest = north & west & (data[v + width - 1] < grade)
+            masks[v] = UInt8(west) | UInt8(south) << 1 | UInt8(east) << 2 | UInt8(north) << 3 |
+                UInt8(southwest) << 4 | UInt8(southeast) << 5 |
+                UInt8(northeast) << 6 | UInt8(northwest) << 7
+        end
+    end
+    return nothing
+end
+
+@inline function _cubical_image_square_grade(data, latest, square, width)
+    # The latest vertex has the maximum grade. Recheck the four corners
+    # for -0 so a tied +0 takes precedence just as in the cubemap.
+    if latest isa AbstractFloat && iszero(latest) && signbit(latest)
+        first = square - width - 1
+        @inbounds return max(max(data[first], data[first + 1]),
+                             max(data[first + width], data[first + width + 1]))
+    end
+    return latest
+end
+
+function _prepare_cubical_star_rows!(primal_parent, dual_parent, grades, masks, events,
+                                    data, cubemap, limit, rows)
     width, height = size(data)
-    primal_parent = collect(Int32, 1:length(data))
-    # A square with lower-left vertex v stores its parent at v + width + 1.
-    # The padded rows and the last column all represent the exterior, so
-    # the neighbours of an event are addressed by fixed linear offsets.
-    exterior = Int32(length(data) + width + 2)
-    dual_parent = collect(Int32, 1:exterior)
-    dual_parent[1:(width + 1)] .= exterior
-    dual_parent[(width * height + 2):exterior] .= exterior
-    dual_parent[(2width + 1):width:(width * height + 1)] .= exterior
-    grades = Vector{T}(undef, exterior)
     map_width = cubemap === nothing ? 2width - 1 : size(cubemap, 1)
     corners_in_map = (-1 - map_width, 1 - map_width, 1 + map_width, -1 + map_width)
     offsets = (-1, -width, 1, width)
-    masks = zeros(UInt8, length(data))
-    events = Int32[]
-    limit = threshold(filtration)
-    @inbounds for y in 1:height, x in 1:width
-        vertex = x + (y - 1) * width
-        mask = _cubical_lower_star_mask(data, vertex, x, y, width, height)
-        primal, dual, projection = _CUBICAL_LOWER_STAR_TABLE[mask + 1]
-        if !iszero(primal) && data[vertex] <= limit
-            axis = trailing_zeros(primal) + 1
-            primal_parent[vertex] = vertex + offsets[axis]
-            primal &= primal - UInt8(1)
-        else
-            primal = 0x00
+    event_count = 0
+    @inbounds for y in rows
+        first = (y - 1) * width + 1
+        if cubemap === nothing
+            _cubical_lower_star_row_masks!(masks, data, first, first + width - 1, y, width, height)
         end
-        corners = mask >>> 4
-        if !iszero(corners)
-            squares = (vertex, vertex + 1, vertex + width + 1, vertex + width)
-            map_vertex = 2x - 1 + 2(y - 1) * map_width
-            while !iszero(corners)
-                i = trailing_zeros(corners)
-                corners &= corners - 1
-                target = Int((projection >>> (2i)) & 0x03)
-                if i == target
-                    # A square gets its grade only when it enters as a
-                    # root at its latest vertex. The exterior has no grade.
+        for x in 1:width
+            vertex = first + x - 1
+            grade = data[vertex]
+            mask = cubemap === nothing ? Int(masks[vertex]) :
+                _cubical_lower_star_mask(data, vertex, x, y, width, height)
+            primal, dual, projection = _CUBICAL_LOWER_STAR_TABLE[mask + 1]
+            if !iszero(primal) && grade <= limit
+                axis = trailing_zeros(primal) + 1
+                primal_parent[vertex] = vertex + offsets[axis]
+                primal &= primal - UInt8(1)
+            else
+                primal = 0x00
+                cubemap === nothing && (primal_parent[vertex] = vertex)
+            end
+            corners = mask >>> 4
+            if !iszero(corners)
+                squares = (vertex, vertex + 1, vertex + width + 1, vertex + width)
+                map_vertex = 2x - 1 + 2(y - 1) * map_width
+                while !iszero(corners)
+                    i = trailing_zeros(corners)
+                    corners &= corners - 1
+                    target = Int((projection >>> (2i)) & 0x03)
                     square = squares[i + 1]
-                    grades[square] = if cubemap === nothing
-                        # Use the same order of maxima as the materialized
-                        # cubemap, including its treatment of signed zero.
-                        first = square - width - 1
-                        max(max(data[first], data[first + 1]),
-                            max(data[first + width], data[first + width + 1]))
+                    if i == target
+                        # The exterior has no grade.
+                        grades[square] = if cubemap === nothing
+                            dual_parent[square] = square
+                            _cubical_image_square_grade(data, grade, square, width)
+                        else
+                            cubemap[map_vertex + corners_in_map[i + 1]]
+                        end
                     else
-                        cubemap[map_vertex + corners_in_map[i + 1]]
+                        dual_parent[square] = squares[target + 1]
                     end
-                else
-                    dual_parent[squares[i + 1]] = squares[target + 1]
                 end
             end
+            event = primal | (dual << 4)
+            masks[vertex] = event
+            if events === nothing
+                event_count += !iszero(event)
+            elseif !iszero(event)
+                push!(events, vertex)
+            end
         end
-        masks[vertex] = primal | (dual << 4)
-        iszero(masks[vertex]) || push!(events, vertex)
+    end
+    return event_count
+end
+
+function _cubical_star_events(masks, count)
+    # One extra slot keeps the write in bounds after the last event.
+    events = Vector{Int32}(undef, count + 1)
+    next = 1
+    @inbounds for vertex in eachindex(masks)
+        events[next] = vertex
+        next += !iszero(masks[vertex])
+    end
+    return resize!(events, count)
+end
+
+function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtration.cubemap) where {T}
+    data = filtration.data
+    width, height = size(data)
+    len = length(data)
+    # For a finite image, each vertex initializes its own primal parent
+    # and the latest corner initializes each square's dual entry.
+    primal_parent = cubemap === nothing ? Vector{Int32}(undef, len) : collect(Int32, 1:len)
+    # A square with lower-left vertex v stores its parent at v + width + 1.
+    # The padded rows and the last column all represent the exterior.
+    exterior = Int32(len + width + 2)
+    dual_parent = cubemap === nothing ? Vector{Int32}(undef, exterior) : collect(Int32, 1:exterior)
+    dual_parent[1:(width + 1)] .= exterior
+    dual_parent[(len + 2):exterior] .= exterior
+    dual_parent[(2width + 1):width:(len + 1)] .= exterior
+    grades = Vector{T}(undef, exterior)
+    masks = Vector{UInt8}(undef, len)
+    limit = threshold(filtration)
+
+    # Ownership by the latest corner keeps the two strips' writes disjoint.
+    if cubemap === nothing && len >= (1 << 18) && Threads.nthreads() > 1
+        middle = height ÷ 2
+        task, count = @sync begin
+            second = Threads.@spawn _prepare_cubical_star_rows!(primal_parent, dual_parent,
+                grades, masks, nothing, data, cubemap, limit, (middle + 1):height)
+            first = _prepare_cubical_star_rows!(primal_parent, dual_parent,
+                grades, masks, nothing, data, cubemap, limit, 1:middle)
+            second, first
+        end
+        events = _cubical_star_events(masks, count + (fetch(task)::Int))
+    elseif cubemap === nothing
+        count = _prepare_cubical_star_rows!(primal_parent, dual_parent,
+            grades, masks, nothing, data, cubemap, limit, 1:height)
+        events = _cubical_star_events(masks, count)
+    else
+        events = Int32[]
+        _prepare_cubical_star_rows!(primal_parent, dual_parent,
+            grades, masks, events, data, cubemap, limit, 1:height)
     end
     return primal_parent, _CubicalDualGrid(dual_parent, grades), masks, events
 end
