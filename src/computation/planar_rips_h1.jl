@@ -1,14 +1,21 @@
-# Represent finite input numbers exactly. A common lattice also keeps squared-distance
-# comparisons and angular predicates in machine integers when their full range fits.
-function _planar_lattice(input)
+# Preserve original indices for certificates and use exact arithmetic for closed cutoffs.
+function _planar_exact_sites(input)
     coordinates = NTuple{2,Rational{BigInt}}[]
     for p in input
-        length(p) == 2 || throw(ArgumentError("expected two coordinates per point"))
+        applicable(length, p) && length(p) == 2 && applicable(getindex, p, 1) ||
+            throw(ArgumentError("expected two coordinates per point"))
         all(x -> x isa Union{Integer,Rational,AbstractFloat} && isfinite(x), p) || throw(
             ArgumentError("expected finite integer, rational, or floating coordinates")
         )
         push!(coordinates, (Rational{BigInt}(p[1]), Rational{BigInt}(p[2])))
     end
+    return coordinates
+end
+
+# A common lattice keeps squared-distance comparisons and angular predicates in machine
+# integers when their full range fits.
+function _planar_lattice(input)
+    coordinates = _planar_exact_sites(input)
     isempty(coordinates) && return Tuple{Int64,Int64}[], big(1)
     sort!(coordinates; alg=Base.Sort.MergeSort)
     distinct = 1

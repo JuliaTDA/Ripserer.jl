@@ -79,6 +79,19 @@ constants in the geometric construction make `backend=:auto` the practical defau
 planar_edge_link
 ```
 
+## Wedge types at a fixed planar cutoff
+
+```@docs
+planar_wedge_type
+```
+
+```julia
+square = [(0, 0), (1, 0), (1, 1), (0, 1)]
+planar_wedge_type(square; squared_cutoff=1).induced_square  # (1, 2, 3, 4)
+c = only(planar_wedge_type(square; squared_cutoff=1, transversal=[1]).components)
+(c.circles, c.two_spheres)  # (1, 0)
+```
+
 ## Paths between cliques on horizontal rows
 
 ```@docs

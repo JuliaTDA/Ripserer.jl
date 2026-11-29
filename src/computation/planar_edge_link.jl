@@ -92,14 +92,7 @@ function planar_edge_link(input::AbstractVector, a::Integer, b::Integer)
     n = length(input)
     (1 <= a <= n && 1 <= b <= n && a != b) ||
         throw(ArgumentError("expected two distinct site indices"))
-    points = NTuple{2,Rational{BigInt}}[]
-    for site in input
-        length(site) == 2 || throw(ArgumentError("expected two coordinates per site"))
-        all(x -> x isa Union{Integer,Rational,AbstractFloat} && isfinite(x), site) || throw(
-            ArgumentError("expected finite integer, rational, or floating coordinates")
-        )
-        push!(points, (Rational{BigInt}(site[1]), Rational{BigInt}(site[2])))
-    end
+    points = _planar_exact_sites(input)
     allunique(points) || throw(ArgumentError("planar_edge_link requires distinct sites"))
     edge = minmax(Int(a), Int(b))
     first_site, last_site = points[edge[1]], points[edge[2]]
