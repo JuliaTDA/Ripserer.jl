@@ -79,6 +79,20 @@ constants in the geometric construction make `backend=:auto` the practical defau
 planar_edge_link
 ```
 
+## Moore decompositions at a fixed planar cutoff
+
+```@docs
+planar_moore_type
+```
+
+```julia
+points = [(0, 0), (1, 0), (1, 1), (0, 1)]
+loop = only(planar_moore_type(points; squared_cutoff=1))
+loop.first_betti  # 1, outside the simply connected class
+filled = only(planar_moore_type(points; squared_cutoff=2))
+filled.decomposition  # (two_spheres=0, three_spheres=0, moore_orders=BigInt[])
+```
+
 ## Wedge types at a fixed planar cutoff
 
 ```@docs

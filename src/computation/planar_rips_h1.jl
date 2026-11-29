@@ -12,6 +12,23 @@ function _planar_exact_sites(input)
     return coordinates
 end
 
+# Adjacency retains the input site indices, including coincident sites as adjacent copies.
+function _planar_closed_graph(points, squared_cutoff)
+    squared_cutoff isa Union{Integer,Rational,AbstractFloat} &&
+    isfinite(squared_cutoff) &&
+    squared_cutoff >= 0 ||
+        throw(ArgumentError("expected a finite nonnegative squared_cutoff"))
+    cutoff = Rational{BigInt}(squared_cutoff)
+    coordinates = _planar_exact_sites(points)
+    adjacency = falses(length(points), length(points))
+    for j in eachindex(coordinates), i in 1:(j - 1)
+        if _planar_dist2(coordinates[i], coordinates[j]) <= cutoff
+            adjacency[i, j] = adjacency[j, i] = true
+        end
+    end
+    return adjacency
+end
+
 # A common lattice keeps squared-distance comparisons and angular predicates in machine
 # integers when their full range fits.
 function _planar_lattice(input)

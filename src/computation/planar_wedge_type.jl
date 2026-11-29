@@ -114,20 +114,9 @@ criterion then determines the integral multiplicities. These calculations take
 polynomial time in the number of sites and only use simplices through dimension two.
 """
 function planar_wedge_type(points::AbstractVector; squared_cutoff, transversal=())
-    squared_cutoff isa Union{Integer,Rational,AbstractFloat} &&
-    isfinite(squared_cutoff) &&
-    squared_cutoff >= 0 ||
-        throw(ArgumentError("expected a finite nonnegative squared_cutoff"))
-    cutoff = Rational{BigInt}(squared_cutoff)
-    coordinates = _planar_exact_sites(points)
-    adjacency = falses(length(points), length(points))
-    for j in eachindex(coordinates), i in 1:(j - 1)
-        if _planar_dist2(coordinates[i], coordinates[j]) <= cutoff
-            adjacency[i, j] = adjacency[j, i] = true
-        end
-    end
+    adjacency = _planar_closed_graph(points, squared_cutoff)
     marked = _wedge_transversal(transversal, adjacency)
-    sites = collect(eachindex(coordinates))
+    sites = collect(axes(adjacency, 1))
     square = _wedge_square(adjacency, sites)
     has_square = !isnothing(square)
     if has_square

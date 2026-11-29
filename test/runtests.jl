@@ -33,6 +33,9 @@ end
     include("computation/planar_rips_h1.jl")
     include("computation/planar_convex_h1.jl")
 end
+@safetestset "planar Moore types" begin
+    include("computation/planar_moore_type.jl")
+end
 @safetestset "planar wedge types" begin
     include("computation/planar_wedge_type.jl")
 end
