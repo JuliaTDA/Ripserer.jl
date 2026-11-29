@@ -4,7 +4,8 @@
 # series and image data. We will need the following packages.
 
 using TDARipserer
-using Images
+using FileIO: load
+using ImageCore: Gray
 using Plots
 gr() # hide
 using Random # hide
