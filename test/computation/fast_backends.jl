@@ -898,6 +898,17 @@ end
     check_collapse(D, 2f0, 3, Int128)
 end
 
+@testset "Stable grade sorting of dense backward edge keys" begin
+    n = 515
+    weights = (-Inf32, -7.25f0, -0f0, 0f0, 0.125f0, 1f0, 7.3f0, Inf32, NaN32)
+    distances = [weights[mod1(3u + v, length(weights))] for u in 1:n, v in 1:n]
+    for cutoff in (2f0, Inf32, NaN32)
+        reference = PH._collect_backward_edge_keys(distances, cutoff, 2:n)
+        @test length(reference) >= 1 << 16
+        @test PH._collect_backward_edge_keys(distances, cutoff, 2:n, true) == reference
+    end
+end
+
 @testset "Packed backward edge merges" begin
     n = 1 << 20
     left = collect(UInt64(1):UInt64(2):UInt64(n))

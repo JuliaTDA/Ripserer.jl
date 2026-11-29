@@ -166,8 +166,12 @@ function _backward_dense_edge_keys(filtration::Rips{I,Float32,Matrix{Float32}}) 
     return _collect_backward_edge_keys(matrix, cutoff, 2:n)
 end
 
+@inline function _pack_backward_graded_edge(weight, u, v)
+    grade = _backward_float_order(ifelse(weight > -Inf32, weight, -Inf32))
+    return (UInt64(grade) << 32) | ~_pack_backward_endpoints(u, v)
+end
+
 function _collect_backward_edge_keys(matrix, cutoff, columns, reserve=false)
-    keys = UInt64[]
     if reserve
         edge_count = 0
         @inbounds for v in columns
@@ -176,17 +180,95 @@ function _collect_backward_edge_keys(matrix, cutoff, columns, reserve=false)
                 edge_count += !iszero(weight) & !(weight > cutoff)
             end
         end
-        sizehint!(keys, edge_count)
+        return _collect_reserved_backward_edge_keys(matrix, cutoff, columns, edge_count)
     end
-    # Endpoint order (v, u) is the edge's simplex-index order. Store its
-    # reverse along with the grade so the sort matches the simplex order on ties.
+    keys = UInt64[]
     @inbounds for v in columns, u in 1:(v - 1)
         weight = matrix[u, v]
         (iszero(weight) || weight > cutoff) && continue
-        grade = _backward_float_order(ifelse(weight > -Inf32, weight, -Inf32))
-        push!(keys, (UInt64(grade) << 32) | ~_pack_backward_endpoints(u, v))
+        push!(keys, _pack_backward_graded_edge(weight, u, v))
     end
     return sort!(keys)
+end
+
+@inline function _backward_edge_lanes(ptr::Ptr{Float32}, cutoff::Float32)
+    # Keep the unordered cases to match !(weight > cutoff), and exclude both zeros.
+    mask = Base.llvmcall("""
+        %src = inttoptr i64 %0 to <8 x float>*
+        %weights = load <8 x float>, <8 x float>* %src, align 4
+        %scalar = insertelement <8 x float> poison, float %1, i32 0
+        %cutoff = shufflevector <8 x float> %scalar, <8 x float> poison, <8 x i32> zeroinitializer
+        %nonzero = fcmp une <8 x float> %weights, zeroinitializer
+        %within = fcmp ule <8 x float> %weights, %cutoff
+        %keep = and <8 x i1> %nonzero, %within
+        %mask = bitcast <8 x i1> %keep to i8
+        ret i8 %mask
+        """, UInt8, Tuple{UInt64,Float32}, UInt64(UInt(ptr)), cutoff)
+    return ENDIAN_BOM == 0x04030201 ? mask : bitreverse(mask)
+end
+
+function _collect_reserved_backward_edge_keys(matrix, cutoff, columns, edge_count)
+    keys = Vector{UInt64}(undef, edge_count)
+    isempty(keys) && return keys
+    pos = 1
+    n = size(matrix, 1)
+    # Descending endpoints give ascending low bits, which settles every grade tie.
+    GC.@preserve matrix @inbounds for v in Iterators.reverse(columns)
+        u = v - 1
+        column_offset = (v - 1) * n
+        while u >= 8
+            first_row = u - 7
+            lanes = _backward_edge_lanes(pointer(matrix, column_offset + first_row), cutoff)
+            while !iszero(lanes)
+                lane = 7 - leading_zeros(lanes)
+                row = first_row + lane
+                keys[pos] = _pack_backward_graded_edge(matrix[row, v], row, v)
+                pos += 1
+                lanes ⊻= UInt8(1) << lane
+            end
+            u -= 8
+        end
+        for row in u:-1:1
+            weight = matrix[row, v]
+            (iszero(weight) || weight > cutoff) && continue
+            keys[pos] = _pack_backward_graded_edge(weight, row, v)
+            pos += 1
+        end
+    end
+    return length(keys) >= (1 << 16) ? _sort_backward_grades!(keys) : sort!(keys)
+end
+
+@inline _backward_grade_bucket(key, shift) = Int((key >>> shift) % UInt8) + 1
+
+function _sort_backward_grades!(keys)
+    # The low 32 bits are already ordered. Stably distribute the four grade bytes.
+    offsets = zeros(Int, 256, 4)
+    @inbounds for key in keys
+        for byte in 1:4
+            offsets[_backward_grade_bucket(key, 24 + 8 * byte), byte] += 1
+        end
+    end
+    src = dest = keys
+    @inbounds for byte in 1:4
+        offset = 1
+        used = 0
+        for bucket in 1:256
+            count = offsets[bucket, byte]
+            offsets[bucket, byte] = offset
+            offset += count
+            used += !iszero(count)
+        end
+        used <= 1 && continue
+        src === dest && (dest = similar(src))
+        shift = 24 + 8 * byte
+        for key in src
+            bucket = _backward_grade_bucket(key, shift)
+            dest[offsets[bucket, byte]] = key
+            offsets[bucket, byte] += 1
+        end
+        src, dest = dest, src
+    end
+    return src
 end
 
 function _merge_backward_edge_keys(left, right)
