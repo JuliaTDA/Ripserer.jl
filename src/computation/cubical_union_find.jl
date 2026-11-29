@@ -30,7 +30,11 @@ end
 
 struct _CubicalByteLevels{T}
     offset::T
+    palette::Union{Nothing,Vector{T}}
 end
+
+_CubicalByteLevels(offset::T) where {T} = _CubicalByteLevels(offset, nothing)
+_CubicalByteLevels(palette::Vector{T}) where {T} = _CubicalByteLevels(zero(T), palette)
 
 # Keep cell IDs and exact grade ranks while the middle dimension is reduced.
 struct _CubicalForestPairs{D}
@@ -54,7 +58,10 @@ _cubical_key_type(::Nothing) = UInt32
 _cubical_key_type(::_CubicalPackedKeys{N,K}) where {N,K} = K
 _cubical_key_type(::_CubicalRankKeys) = UInt64
 _cubical_decode_grade(::Nothing, grade) = grade
-@inline _cubical_decode_grade(levels::_CubicalByteLevels, grade) = levels.offset + grade
+@inline function _cubical_decode_grade(levels::_CubicalByteLevels, grade)
+    palette = levels.palette
+    return isnothing(palette) ? levels.offset + grade : (@inbounds palette[Int(grade) + 1])
+end
 @inline _cubical_decode_grade(levels, grade) = @inbounds levels[grade]
 
 @inline _cubical_key(::_CubicalRankKeys, grades, cell) =
@@ -1173,11 +1180,22 @@ end
 function _ranked_cubical(
     data::Array{T,3}, options, level, default_threshold, ::Val{Reuse}
 ) where {T,Reuse}
+    shape = 2 .* size(data) .- 1
+    if Reuse && prod(shape) < typemax(Int32) && level != -Inf
+        palette = _cubical_byte_palette(data)
+        if palette !== nothing
+            codes, levels = palette
+            selected = default_threshold ? levels[Int(maximum(codes)) + 1] : level
+            limit = searchsortedlast(levels, iszero(selected) ? zero(T) : selected)
+            if !iszero(limit)
+                return _cubical_palette_diagrams(data, codes, levels, selected, limit, options)
+            end
+        end
+    end
     ranks, levels = _rank_cubical_volume(data)
     default_threshold && (level = last(levels))
     # The threshold comparison admits +0.0 even when the cutoff is -0.0.
     rank_limit = searchsortedlast(levels, iszero(level) ? zero(T) : level)
-    shape = 2 .* size(data) .- 1
     reuse_scratch = Reuse && prod(shape) <= (1 << 21)
     cubemap = reuse_scratch ? _take_cubical_rank_scratch(shape) : Array{UInt32,3}(undef, shape)
     try
@@ -1192,6 +1210,75 @@ function _ranked_cubical(
             end
         end
     end
+end
+
+function _cubical_byte_palette(data::Array{T,3}) where {T}
+    # Values normalized from bytes already have exact ordinal codes.
+    codes = _normalized_cubical_codes(data)
+    if codes !== nothing
+        return codes, [T(code / 255) for code in 0:255]
+    end
+    return _small_cubical_palette(data)
+end
+
+@inline function _cubical_palette_index!(indices, levels, grade)
+    next = length(levels) + 1
+    index = get!(indices, grade, UInt16(next))
+    if index == next
+        next <= 256 || return UInt16(0)
+        push!(levels, grade)
+    end
+    return index
+end
+
+function _small_cubical_palette(data::Array{T,3}) where {T}
+    indices = Dict{T,UInt16}()
+    sizehint!(indices, 256)
+    levels = T[]
+    # Sample across the volume before allocating space for the codes.
+    @inbounds for i in 1:max(1, length(data) ÷ 512):length(data)
+        iszero(_cubical_palette_index!(indices, levels, data[i])) && return nothing
+    end
+    codes = similar(data, UInt8)
+    @inbounds for i in eachindex(data, codes)
+        index = _cubical_palette_index!(indices, levels, data[i])
+        iszero(index) && return nothing
+        codes[i] = UInt8(index - 1)
+    end
+    order = sortperm(levels)
+    ordinal = Vector{UInt8}(undef, length(levels))
+    @inbounds for (rank, index) in enumerate(order)
+        ordinal[index] = UInt8(rank - 1)
+    end
+    @inbounds @simd for i in eachindex(codes)
+        codes[i] = ordinal[Int(codes[i]) + 1]
+    end
+    return codes, levels[order]
+end
+
+function _normalized_cubical_codes(data::Array{T,3}) where {T}
+    # Reject continuously graded volumes before allocating the byte array.
+    @inbounds for i in 1:min(length(data), 32)
+        _cubical_normalized_byte(data[i]) || return nothing
+    end
+    codes = similar(data, UInt8)
+    @inbounds for i in eachindex(data, codes)
+        value = data[i]
+        0 <= value <= 1 || return nothing
+        code = _cubical_normalized_byte_code(value)
+        value == T(code / 255) || return nothing
+        codes[i] = code
+    end
+    return codes
+end
+
+function _cubical_palette_diagrams(data::Array{T,3}, codes, levels, level, rank_limit, options) where {T}
+    packed = Cubical(codes; threshold=UInt8(rank_limit - 1))
+    original = Cubical{3,T,typeof(data)}(data, _CubicalRankMap(codes, levels), level)
+    index_overflow_check(original, options.field, options.dim_max)
+    encoding = _cubical_packed_keys(packed)
+    return _cubical_3d_diagrams(packed, options.cutoff, options.verbose, options.field, options.dim_max,
+                               encoding, _CubicalByteLevels(levels), original)
 end
 
 function _ranked_cubical_diagrams(packed, data::Array{T,3}, ranks, levels, level, options, ::Val{Reuse}) where {T,Reuse}

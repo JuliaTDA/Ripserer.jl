@@ -232,26 +232,31 @@ function _materialize_cubemap(map::_CubicalByteMap{K,T}, vertex_shape) where {K,
 end
 
 mutable struct _CubicalRankMap{K,T}
-    values::Union{Array{UInt32,K},Array{T,K}}
+    values::Union{Array{UInt8,K},Array{UInt32,K},Array{T,K}}
     levels::Vector{T}
     lock::ReentrantLock
     expanded::Threads.Atomic{Bool}
 end
 
-function _CubicalRankMap(values::Array{UInt32,K}, levels::Vector{T}) where {K,T}
+function _CubicalRankMap(values::Array{R,K}, levels::Vector{T}) where {K,T,R<:Union{UInt8,UInt32}}
     return _CubicalRankMap{K,T}(values, levels, ReentrantLock(), Threads.Atomic{Bool}(false))
+end
+
+function _decode_cubical_rank_snapshot(ranks::Array{R}, levels::Vector{T}) where {R,T}
+    shift = R === UInt8 ? 1 : 0
+    decoded = similar(ranks, T)
+    @inbounds for i in eachindex(ranks)
+        decoded[i] = levels[Int(ranks[i]) + shift]
+    end
+    return decoded
 end
 
 function _materialize_cubemap(map::_CubicalRankMap{K,T}, vertex_shape) where {K,T}
     map.expanded[] && return map.values::Array{T,K}
     return lock(map.lock) do
         if !map.expanded[]
-            ranks = map.values::Array{UInt32,K}
-            levels = map.levels
-            decoded = similar(ranks, T)
-            @inbounds for i in eachindex(ranks)
-                decoded[i] = levels[ranks[i]]
-            end
+            ranks = map.values::Union{Array{UInt8,K},Array{UInt32,K}}
+            decoded = _decode_cubical_rank_snapshot(ranks, map.levels)
             map.values = size(ranks) == vertex_shape ? _cubemap(decoded) : decoded
             map.levels = T[]
             map.expanded[] = true

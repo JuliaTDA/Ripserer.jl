@@ -832,6 +832,29 @@ end
     end
 end
 
+@testset "Exact cubical byte palettes preserve grades and locations" begin
+    rng = MersenneTwister(86133)
+    codes = rand(rng, 0:63, 23, 19, 21)
+    for T in (Float32, Float64), denominator in (255, 317)
+        data = T.(codes ./ denominator)
+        limit = T(39 / denominator)
+        reference = Cubical(data; threshold=limit)
+        for cutoff in (0.0, 0.005)
+            options = (; alg=:cubical_union_find, dim_max=2, cutoff)
+            expected = ripserer(reference; options...)
+            computed = ripserer(Cubical, data; threshold=limit, options...)
+            @test getfield(computed[1].filtration, :cubemap).values isa Array{UInt8,3}
+            for d in eachindex(computed)
+                @test isequal(_simplex_signature(computed[d]), _simplex_signature(expected[d]))
+                @test computed[d].threshold === expected[d].threshold
+            end
+        end
+        snapshot = ripserer(Cubical, data; alg=:cubical_union_find, dim_max=2)[1].filtration
+        data[1] = T(1024)
+        @test snapshot.cubemap == reference.cubemap
+    end
+end
+
 @testset "Ranked cubical scratch is independent of returned filtrations" begin
     rng = MersenneTwister(41769)
     inputs = (rand(rng, Float64, 22, 21, 19), rand(rng, Float64, 22, 21, 19),

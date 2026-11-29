@@ -595,7 +595,8 @@ end
 _cubical_diagram(filtration, field, dim, intervals, levels) =
     _cubical_diagram(filtration, field, dim, intervals)
 
-function _cubical_diagram(filtration, field, dim, intervals, ::_CubicalByteLevels)
+function _cubical_diagram(filtration, field, dim, intervals, levels::_CubicalByteLevels)
+    isnothing(levels.palette) || return _cubical_diagram(filtration, field, dim, intervals)
     # Restored byte grades have exact integer differences. Count them
     # by length and preserve the original cell order within each bucket.
     if length(intervals) > 1
