@@ -26,6 +26,9 @@ end
 @safetestset "reduced Rips" begin
     include("computation/reduced_rips.jl")
 end
+@safetestset "planar Rips H₁" begin
+    include("computation/planar_rips_h1.jl")
+end
 @safetestset "zigzag" begin
     include("computation/zigzag.jl")
 end

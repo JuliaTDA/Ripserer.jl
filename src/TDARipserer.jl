@@ -63,6 +63,7 @@ export Mod,
     update_vineyard!,
     vineyard_diagrams,
     ripserer,
+    planar_rips_h1,
     reconstruct_cycle,
     Partition,
     CircularCoordinates,
@@ -93,6 +94,7 @@ include("filtrations/alpha.jl")
 include("filtrations/edgecollapse.jl")
 include("filtrations/witness.jl")
 include("computation/reduced_rips.jl")
+include("computation/planar_rips_h1.jl")
 include("computation/binary_algebra.jl")
 include("computation/zigzag.jl")
 include("computation/vineyards.jl")
