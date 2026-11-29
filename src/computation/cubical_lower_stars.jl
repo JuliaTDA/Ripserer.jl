@@ -206,22 +206,66 @@ function _cubical_star_events(masks, count)
     return resize!(events, count)
 end
 
-function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtration.cubemap) where {T}
+struct _CubicalImageScratch{T}
+    primal::Vector{Int32}
+    dual::Vector{Int32}
+    grades::Vector{T}
+    masks::Vector{UInt8}
+end
+
+# Buffers contain only provisional parents, grades and masks. A worker
+# removes the sole cached entry before mutating it; nothing here is returned
+# in a diagram. Bound retained storage using the actual vector extents.
+const _cubical_image_scratch = Ref{Union{Nothing,_CubicalImageScratch}}(nothing)
+const _cubical_image_scratch_lock = ReentrantLock()
+const _CUBICAL_IMAGE_SCRATCH_BYTES = 72 << 20
+
+function _take_cubical_image_scratch(data::Matrix{T}, ::Nothing) where {T<:Union{UInt8,Float32,Float64}}
+    n = length(data)
+    exterior = n + size(data, 1) + 2
+    bytes = 5 * Int64(n) + (sizeof(T) + 4) * Int64(exterior)
+    n >= (1 << 18) && bytes <= _CUBICAL_IMAGE_SCRATCH_BYTES &&
+        ccall(:jl_generating_output, Cint, ()) == 0 || return nothing
+    reused = lock(_cubical_image_scratch_lock) do
+        slot = _cubical_image_scratch[]
+        _cubical_image_scratch[] = nothing
+        return slot
+    end
+    if reused isa _CubicalImageScratch{T} && length(reused.primal) == n &&
+        length(reused.dual) == exterior
+        return reused
+    end
+    return _CubicalImageScratch(Vector{Int32}(undef, n), Vector{Int32}(undef, exterior),
+                                Vector{T}(undef, exterior), Vector{UInt8}(undef, n))
+end
+_take_cubical_image_scratch(data, cubemap) = nothing
+
+function _release_cubical_image_scratch(scratch::_CubicalImageScratch)
+    lock(_cubical_image_scratch_lock) do
+        _cubical_image_scratch[] = scratch
+    end
+    return nothing
+end
+
+function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtration.cubemap,
+                                     scratch=nothing) where {T}
     data = filtration.data
     width, height = size(data)
     len = length(data)
     # For a finite image, each vertex initializes its own primal parent
     # and the latest corner initializes each square's dual entry.
-    primal_parent = cubemap === nothing ? Vector{Int32}(undef, len) : collect(Int32, 1:len)
+    primal_parent = scratch === nothing ?
+        (cubemap === nothing ? Vector{Int32}(undef, len) : collect(Int32, 1:len)) : scratch.primal
     # A square with lower-left vertex v stores its parent at v + width + 1.
     # The padded rows and the last column all represent the exterior.
     exterior = Int32(len + width + 2)
-    dual_parent = cubemap === nothing ? Vector{Int32}(undef, exterior) : collect(Int32, 1:exterior)
+    dual_parent = scratch === nothing ?
+        (cubemap === nothing ? Vector{Int32}(undef, exterior) : collect(Int32, 1:exterior)) : scratch.dual
     dual_parent[1:(width + 1)] .= exterior
     dual_parent[(len + 2):exterior] .= exterior
     dual_parent[(2width + 1):width:(len + 1)] .= exterior
-    grades = Vector{T}(undef, exterior)
-    masks = Vector{UInt8}(undef, len)
+    grades = scratch === nothing ? Vector{T}(undef, exterior) : scratch.grades
+    masks = scratch === nothing ? Vector{UInt8}(undef, len) : scratch.masks
     limit = threshold(filtration)
 
     # Ownership by the latest corner keeps the two strips' writes disjoint.
@@ -484,16 +528,21 @@ end
 
 function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtration.cubemap,
                               ::Val{Compact}=Val(false)) where {T,Compact}
-    primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap)
-    keys = _cubical_packed_keys(filtration, length(filtration.data))
-    _sort_cubical_lower_stars!(events, filtration.data, keys)
-    # Keep the existing interval path for packed-grade images. Compact
-    # records target large floating images with many distinct grades.
-    records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
-        length(filtration.data) >= 65536 ? _CubicalImagePair{T} : PersistenceInterval
-    h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
-    h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
-    return h0, h1
+    scratch = _take_cubical_image_scratch(filtration.data, cubemap)
+    try
+        primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap, scratch)
+        keys = _cubical_packed_keys(filtration, length(filtration.data))
+        _sort_cubical_lower_stars!(events, filtration.data, keys)
+        # Keep the existing interval path for packed-grade images. Compact
+        # records target large floating images with many distinct grades.
+        records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
+            length(filtration.data) >= 65536 ? _CubicalImagePair{T} : PersistenceInterval
+        h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
+        h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
+        return h0, h1
+    finally
+        scratch === nothing || _release_cubical_image_scratch(scratch)
+    end
 end
 
 function _cubical_image_diagram(filtration, field, ::Val{D}, intervals) where {D}

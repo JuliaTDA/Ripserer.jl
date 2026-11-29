@@ -254,6 +254,24 @@ end
     end
 end
 
+@testset "Cubical image scratch stays private across repeated and concurrent calls" begin
+    rng = MersenneTwister(140397)
+    images = (rand(rng, Float32[-0.75, -0.0, 0.0, 0.13, 0.57, 1.1], 513, 515),
+              rand(rng, Float32, 513, 515), rand(rng, UInt8, 515, 513))
+    options = (; alg=:cubical_union_find, dim_max=2, cutoff=0.15)
+    thresholds = (0.66f0, 0.83f0, UInt8(194))
+    ordered(diagrams) = map(_simplex_signature, diagrams)
+    expected = map(images, thresholds) do image, threshold
+        ordered(ripserer(Cubical(image; threshold); options...))
+    end
+    first = ripserer(Cubical, images[1]; threshold=thresholds[1], options...)
+    tasks = map(images, thresholds) do image, threshold
+        Threads.@spawn ripserer(Cubical, image; threshold, options...)
+    end
+    @test isequal(map(task -> ordered(fetch(task)), tasks), expected)
+    @test isequal(ordered(first), expected[1])
+end
+
 @testset "Compact 2D cubical pairs retain exact interval order and locations" begin
     rng = MersenneTwister(60283)
     floating = rand(rng, Float32[-1.125, -0.0, 0.0, 0.57, 0.83, 1.1], 259, 255)
