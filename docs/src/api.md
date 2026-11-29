@@ -54,8 +54,9 @@ EdgeCollapsedRips
 ## Persistence Diagrams
 
 Persistence diagrams live in a separate package,
-[TDAPersistenceDiagrams.jl](https://github.com/mtsch/PersistenceDiagrams.jl). The package is
-documented in detail [here](https://mtsch.github.io/PersistenceDiagrams.jl/dev/).
+[TDAPersistenceDiagrams.jl](https://github.com/JuliaTDA/PersistenceDiagrams.jl).
+See its [documentation source](https://github.com/JuliaTDA/PersistenceDiagrams.jl/blob/master/docs/src/index.md)
+for examples and conventions specific to the fork.
 
 If you are looking for
 Wasserstein or bottleneck distances, persistence images, betti curves, landscapes, and

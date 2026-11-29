@@ -4,9 +4,9 @@ using Distances
 using Literate
 using TDARipserer
 using TDAPersistenceDiagrams
+ENV["GKSwstype"] = "100"
 using Plots
 gr()
-ENV["GKSwstype"] = "100"
 
 EXAMPLES_INPUT = joinpath(@__DIR__, "src/examples")
 EXAMPLES_OUTPUT = joinpath(@__DIR__, "src/generated")
@@ -17,15 +17,18 @@ for example in readdir(EXAMPLES_INPUT; join=true)
 end
 
 makedocs(;
+    root=@__DIR__,
     sitename="TDARipserer.jl",
     format=Documenter.HTML(
         # Use clean URLs, unless built as a "local" build;
         ;
         prettyurls=!("local" in ARGS),
         assets=["assets/favicon.ico"],
+        edit_link="master",
     ),
     pages=[
         "Home" => "index.md",
+        "How long does the ring last?" => "generated/m87.md",
         "Usage Guide" => "generated/basics.md",
         "API" => "api.md",
         "Differentiable persistence" => "differentiable.md",

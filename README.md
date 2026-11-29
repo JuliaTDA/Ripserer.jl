@@ -12,6 +12,50 @@ slug; the Julia package and local checkout are named `TDARipserer` and
 
 [![Build Status](https://github.com/JuliaTDA/Ripserer.jl/actions/workflows/Test.yml/badge.svg?branch=master)](https://github.com/JuliaTDA/Ripserer.jl/actions/workflows/Test.yml)
 
+## Find a loop in an image
+
+[![EHT image and three brightness thresholds showing the M87* ring open, closed, and filled](docs/src/assets/m87-thresholds.png)](docs/src/examples/m87.jl)
+
+The dark region enclosed by the bright ring in the M87* image gives one
+persistent H₁ interval. Follow the [Julia example](docs/src/examples/m87.jl)
+from pixels to a cycle drawn over the image. Image by the
+[EHT Collaboration](https://www.eso.org/public/images/eso1907a/),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Square crop with
+derived false-color threshold panels.
+
+## Quick start
+
+Develop the sibling checkouts together from your Julia project (adjust the
+paths to your workspace):
+
+```julia
+using Pkg
+Pkg.develop([
+    PackageSpec(path = "../TDAPersistenceDiagrams.jl"),
+    PackageSpec(path = "../TDARipserer.jl"),
+])
+```
+
+A unit square has one loop born at edge length 1. It fills in when the
+√2 diagonals enter the Rips filtration.
+
+```julia
+using TDARipserer
+
+points = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+h0, h1 = ripserer(points)
+loop = only(h1)
+(birth(loop), death(loop))  # (1.0, 1.4142135623730951)
+```
+
+- [Usage guide source](docs/src/examples/basics.jl) covers point clouds,
+  distance matrices, filtration types, and plotting.
+- [API source](docs/src/api.md) covers filtration and backend options.
+- [Benchmarks](docs/src/benchmarks.md) link the comparison protocol.
+- [TDAPersistenceDiagrams.jl](https://github.com/JuliaTDA/PersistenceDiagrams.jl)
+  provides diagram distances, kernels, and feature vectors.
+- [TDAplots.jl](https://github.com/JuliaTDA/TDAplots.jl) provides Makie visualizations.
+
 ## Fork scope and compatibility
 
 This is an independent home for experimental filtrations, algorithms and
@@ -35,98 +79,6 @@ Use `git fetch --no-tags upstream` to inspect changes, then selectively merge
 or cherry-pick relevant fixes. Preserve the fork's name, UUID, dependency
 identity and MLJ metadata, and port changes to the renamed entry point
 `src/TDARipserer.jl`. Run tests against TDAPersistenceDiagrams after syncing.
-
-## Introduction
-
-TDARipserer is a pure Julia implementation of the [Ripser](https://github.com/Ripser/ripser)
-algorithm for computing persistent homology. Its aims are to be easy to use, generic, and
-fast.
-
-See the [documentation sources](docs/src/index.md) for more information and
-usage examples.
-
-If you're looking for persistence diagram-related functionality such as Wasserstein or
-bottleneck distances, persistence images, or persistence curves, please see
-[TDAPersistenceDiagrams.jl](https://github.com/JuliaTDA/PersistenceDiagrams.jl).
-
-## Quick start
-
-For local development, activate your working environment and develop the
-two sibling checkouts together (paths below are relative to that environment):
-
-```julia
-using Pkg
-Pkg.develop([
-    PackageSpec(path = "../TDAPersistenceDiagrams.jl"),
-    PackageSpec(path = "../TDARipserer.jl"),
-])
-using TDARipserer
-```
-
-For the repository URLs, use a batch `Pkg.develop` with
-`https://github.com/JuliaTDA/PersistenceDiagrams.jl` and
-`https://github.com/JuliaTDA/Ripserer.jl` after these changes are pushed.
-
-Now, generate some data.
-
-```julia
-julia> data = [(rand(), rand(), rand()) for _ in 1:200]
-```
-
-The main exported function in this package is
-[`ripserer`](https://mtsch.github.io/Ripserer.jl/dev/api/ripserer/#Ripserer.ripserer). By
-default, it computes Vietoris-Rips persistent homology on point cloud data and distance
-matrices.
-
-```julia
-julia> ripserer(data)
-# 2-element Vector{TDAPersistenceDiagrams.PersistenceDiagram}:
-#  200-element 0-dimensional PersistenceDiagram
-#  84-element 1-dimensional PersistenceDiagram
-```
-
-[Several other filtration
-types](https://mtsch.github.io/Ripserer.jl/dev/api/ripserer/#Filtrations) are supported. We
-tell `ripserer` to use them by passing them as the first argument.
-
-```julia
-julia> ripserer(EdgeCollapsedRips, data)
-# 2-element Vector{TDAPersistenceDiagrams.PersistenceDiagram}:
-#  200-element 0-dimensional PersistenceDiagram
-#  84-element 1-dimensional PersistenceDiagram
-```
-
-Sometimes you may want to initialize a filtration in advance.
-
-```julia
-julia> rips = EdgeCollapsedRips(data, threshold=1)
-# EdgeCollapsedRips{Int64, Float64}(nv=200)
-```
-```julia
-julia> ripserer(rips, dim_max=2)
-# 3-element Vector{TDAPersistenceDiagrams.PersistenceDiagram}:
-#  200-element 0-dimensional PersistenceDiagram
-#  84-element 1-dimensional PersistenceDiagram
-#  16-element 2-dimensional PersistenceDiagram
-```
-
-TDARipserer supports plotting with
-[Plots.jl](https://github.com/JuliaPlots/Plots.jl). Makie plotting for the fork
-is provided by [TDAplots.jl](https://github.com/JuliaTDA/TDAplots.jl).
-
-Plotting persistence diagrams and barcodes is straightforward:
-
-```julia
-using Plots
-result = ripserer(data, dim_max=2)
-plot(plot(result), barcode(result))
-```
-![](docs/src/assets/readme-plot-1.svg)
-
-```julia
-barcode(result)
-```
-![](docs/src/assets/readme-plot-2.svg)
 
 ## Attribution and license
 
