@@ -9,8 +9,16 @@ function _planar_lattice(input)
         )
         push!(coordinates, (Rational{BigInt}(p[1]), Rational{BigInt}(p[2])))
     end
-    unique!(coordinates) # Repeated locations have identical Rips neighborhoods.
     isempty(coordinates) && return Tuple{Int64,Int64}[], big(1)
+    sort!(coordinates)
+    distinct = 1
+    for i in 2:length(coordinates)
+        if coordinates[i] != coordinates[distinct]
+            distinct += 1
+            coordinates[distinct] = coordinates[i]
+        end
+    end
+    resize!(coordinates, distinct)
     scale = foldl(lcm, (denominator(x) for p in coordinates for x in p); init=big(1))
     origin = (minimum(first, coordinates), minimum(last, coordinates))
     lattice = [ntuple(i -> numerator(scale * (p[i] - origin[i])), 2) for p in coordinates]
@@ -257,6 +265,19 @@ function _planar_float_distance(square)
     return square < midpoint2 || (square == midpoint2 && iseven(lo)) ? left : right
 end
 
+function _planar_general_pairs(points)
+    ranks, values, tied = _planar_grades(points)
+    if tied
+        # PersistenceInterval uses Float64, so reducer endpoints must be exact ranks.
+        length(values) <= maxintfloat(Float64) || throw(ArgumentError("too many ranks"))
+        dgm = ripserer(ranks; threshold=length(values))[2]
+        indices = sort!([(Int(birth(i)), Int(death(i))) for i in dgm])
+    else
+        indices = _planar_pairs(points, ranks)
+    end
+    return [(values[a], values[b]) for (a, b) in indices]
+end
+
 """
     planar_rips_h1(points; squared=false)
 
@@ -269,27 +290,24 @@ By default return a degree-one `PersistenceDiagram` with Float64 Euclidean endpo
 Use `squared=true` for a sorted vector of exact pairs of squared rational endpoints,
 including when the floating output would overflow, underflow, or collapse an interval.
 
-For distinct interpoint lengths this backend computes the relative-neighborhood graph,
+On a strictly convex hull with nondecreasing chord lengths in both directions from
+every site for half a turn, the algorithm uses O(n log n) exact arithmetic operations
+and O(n) working entries. The recognition step also takes O(n log n).
+
+For other clouds with distinct interpoint lengths it computes the relative-neighborhood graph,
 fills each bounded face using its incident sites, then pairs intervals in the dual
 tree. Equal lengths use ordinary Rips reduction on exact integer distance ranks.
-The current implementation sorts all pair lengths and uses quadratic global storage.
+These general paths sort all pair lengths and use quadratic global storage.
 """
 function planar_rips_h1(input::AbstractVector; squared::Bool=false)
     points, scale = _planar_lattice(input)
     result = Tuple{Rational{BigInt},Rational{BigInt}}[]
     if length(points) >= 4
-        ranks, values, tied = _planar_grades(points)
-        if tied
-            # PersistenceInterval uses Float64, so reducer endpoints must be exact ranks.
-            length(values) <= maxintfloat(Float64) || throw(ArgumentError("too many ranks"))
-            dgm = ripserer(ranks; threshold=length(values))[2]
-            indices = sort!([(Int(birth(i)), Int(death(i))) for i in dgm])
-        else
-            indices = _planar_pairs(points, ranks)
-        end
+        pairs = _planar_convex_pairs(points)
+        isnothing(pairs) && (pairs = _planar_general_pairs(points))
         denominator2 = scale^2
-        for (a, b) in indices
-            push!(result, (big(values[a])//denominator2, big(values[b])//denominator2))
+        for (a, b) in pairs
+            push!(result, (big(a)//denominator2, big(b)//denominator2))
         end
     end
     squared && return result

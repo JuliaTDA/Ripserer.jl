@@ -64,6 +64,7 @@ export Mod,
     vineyard_diagrams,
     ripserer,
     planar_rips_h1,
+    planar_edge_link,
     reconstruct_cycle,
     Partition,
     CircularCoordinates,
@@ -95,6 +96,8 @@ include("filtrations/edgecollapse.jl")
 include("filtrations/witness.jl")
 include("computation/reduced_rips.jl")
 include("computation/planar_rips_h1.jl")
+include("computation/planar_edge_link.jl")
+include("computation/planar_convex_h1.jl")
 include("computation/binary_algebra.jl")
 include("computation/zigzag.jl")
 include("computation/vineyards.jl")

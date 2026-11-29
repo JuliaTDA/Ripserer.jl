@@ -42,13 +42,24 @@ planar_rips_h1(points; squared=true)  # [(121//1, 181//1)]
 
 The returned pair describes a loop born at distance 11 and dying at √181. Use the
 default output for plotting and the squared option for exact endpoint comparisons.
-Inputs with distinct edge lengths use the faces of the relative-neighborhood graph.
+On strictly convex clouds the method checks whether chord lengths are nondecreasing
+along both half-circuits from every site. When this holds it recovers the entire
+diagram using O(n log n) exact operations and O(n) storage, including recognition.
+
+For the remaining inputs with distinct edge lengths it uses the faces of the
+relative-neighborhood graph.
 The code sorts all interpoint distances in O(n² log n) comparisons and uses O(n²)
 global storage. For a face with h incident sites the local calculation takes O(h³)
 geometric comparisons and at most O(h³) binary additions on O(h)-bit vectors.
 Quadrilateral faces have a direct diagonal formula. Equal distances use the existing
 cohomology reducer on integer distance ranks for simultaneous simplex insertions.
 Arbitrary-precision arithmetic costs depend on the input numbers' bit lengths.
+
+## Planar edge events
+
+```@docs
+planar_edge_link
+```
 
 ## Filtrations
 

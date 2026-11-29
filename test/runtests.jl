@@ -28,6 +28,10 @@ end
 end
 @safetestset "planar Rips H₁" begin
     include("computation/planar_rips_h1.jl")
+    include("computation/planar_convex_h1.jl")
+end
+@safetestset "planar edge links" begin
+    include("computation/planar_edge_link.jl")
 end
 @safetestset "zigzag" begin
     include("computation/zigzag.jl")
