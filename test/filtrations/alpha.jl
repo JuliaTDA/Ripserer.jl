@@ -53,6 +53,24 @@ else
         @test TDARipserer.threshold(Alpha(points)) === 2 * radius(points)
     end
 
+    @testset "Planar sites in three-dimensional coordinates" begin
+        points = [(x + y / 17, y + x / 13) for x in 1:5 for y in 1:4]
+        expected = ripserer(Alpha, points; dim_max=2, threshold=Inf)
+        for axis in 1:3
+            cloud = [ntuple(i -> i < axis ? p[i] : i == axis ? 1.625 : p[i - 1], 3)
+                     for p in points]
+            filtration = Alpha(cloud; threshold=Inf)
+            @test Tuple.(filtration.points) == cloud
+            @test filtration.dicts[1:3] == expected[1].filtration.dicts
+            @test isempty(filtration.dicts[4])
+            actual = ripserer(filtration; dim_max=2)
+            for (a, b) in zip(actual, expected)
+                @test [(birth(bar), death(bar), birth_simplex(bar), death_simplex(bar)) for bar in a] ==
+                      [(birth(bar), death(bar), birth_simplex(bar), death_simplex(bar)) for bar in b]
+            end
+        end
+    end
+
     @testset "Coplanar tetrahedra in 3D alpha filtrations" begin
         n = 5
         step = 0.25

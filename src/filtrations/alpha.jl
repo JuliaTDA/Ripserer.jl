@@ -311,7 +311,7 @@ function _alpha_flat_edge_grades!(dicts, points)
 end
 
 function _alpha_build_grades!(dicts, triangulation, points, verbose)
-    for d in (length(dicts) - 1):-1:1
+    for d in (size(triangulation, 1) - 1):-1:1
         _build_dims!(dicts, triangulation, points, Val(d), verbose)
     end
     return nothing
@@ -332,6 +332,19 @@ _alpha_geometry(points::Vector{SVector{3,T}}) where {T<:Union{Float16,Float32}} 
 
 function _alpha_geometry(points::Vector{SVector{3,T}}) where {T<:Integer}
     return all(p -> all(x -> Float64(x) == x, p), points) ? SVector{3,Float64}.(points) : points
+end
+
+_alpha_intrinsic_geometry(points) = points
+
+function _alpha_intrinsic_geometry(points::Vector{SVector{3,Float64}})
+    isempty(points) && return points
+    for axis in 1:3
+        fixed = first(points)[axis]
+        isfinite(fixed) && all(p -> p[axis] == fixed, points) || continue
+        a, b = axis == 1 ? (2, 3) : axis == 2 ? (1, 3) : (1, 2)
+        return [SVector(p[a], p[b]) for p in points]
+    end
+    return points
 end
 
 _alpha_triangulation(points) = delaunay(to_matrix(points))
@@ -409,7 +422,7 @@ Based on https://github.com/scikit-tda/cechmate/blob/master/cechmate/filtrations
 """
 function alpha_simplices(points, threshold, verbose, ::Type{I}) where {I}
     @prog_print verbose "Building triangulation... "
-    geometry = _alpha_geometry(points)
+    geometry = _alpha_intrinsic_geometry(_alpha_geometry(points))
     triangulation = I.(_alpha_triangulation(geometry))
     sort!.(eachcol(triangulation), rev=true, alg=InsertionSort)
     @prog_println verbose "done."
