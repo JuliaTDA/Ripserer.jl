@@ -864,3 +864,164 @@ function Base.getindex(ad::AlphaDist, i::Integer, j::Integer)
 end
 
 distance_matrix(alpha::Alpha) = AlphaDist(alpha)
+
+struct _AlphaTriangleIncidence
+    slots::Dict{Int,Int32}
+    offsets::Vector{Int32}
+    triangles::Vector{Simplex{2,Float64,Int}}
+    signed_rows::Vector{Int32}
+end
+
+@inline function _alpha_signed_triangle(incidence, row)
+    @inbounds triangle = incidence.triangles[abs(row)]
+    return row > 0 ? triangle : -triangle
+end
+
+_implicit_facet(::_AlphaTriangleIncidence, _) = nothing
+
+function _indexed_coboundary(incidence::_AlphaTriangleIncidence, _, edge::Simplex{1})
+    slot = incidence.slots[index(edge)]
+    @inbounds begin
+        first, last = incidence.offsets[slot], incidence.offsets[slot + 1] - 1
+        return (_alpha_signed_triangle(incidence, incidence.signed_rows[i]) for i in first:last)
+    end
+end
+
+function _initial_alpha_context(alpha::Alpha{Int}, columns, default)
+    dicts = simplex_dicts(alpha)
+    if nv(alpha) < 8192 || length(dicts) < 3 || isempty(columns) ||
+            length(columns) >= typemax(Int32) || length(dicts[3]) >= typemax(Int32) ÷ 3
+        return default
+    end
+    slots = Dict{Int,Int32}()
+    sizehint!(slots, length(columns))
+    for (slot, column) in enumerate(columns)
+        slots[index(column)] = slot
+    end
+    counts = zeros(Int32, length(columns))
+    triangles = Simplex{2,Float64,Int}[]
+    incidence = NTuple{3,Int32}[]
+    sizehint!(triangles, length(dicts[3]))
+    sizehint!(incidence, length(dicts[3]))
+    # For a fixed edge, decreasing cofacet IDs give the decreasing order of
+    # the added vertices, matching SparseCoboundary.
+    ids = sort!(collect(keys(dicts[3])); rev=true)
+    limit = threshold(alpha)
+    @inbounds for id in ids
+        grade = dicts[3][id]
+        grade <= limit || continue
+        a, b, c = _vertices(id, Val(3))
+        edges = (get(slots, index((b, c)), Int32(0)), get(slots, index((a, c)), Int32(0)),
+                 get(slots, index((a, b)), Int32(0)))
+        all(iszero, edges) && continue
+        push!(triangles, Simplex{2,Float64,Int}(id, grade))
+        push!(incidence, edges)
+        for slot in edges
+            iszero(slot) || (counts[slot] += 1)
+        end
+    end
+    offsets = Vector{Int32}(undef, length(columns) + 1)
+    offset = Int32(1)
+    @inbounds for i in eachindex(counts)
+        offsets[i] = offset
+        offset += counts[i]
+        counts[i] = offsets[i]
+    end
+    offsets[end] = offset
+    signed_rows = Vector{Int32}(undef, offset - 1)
+    @inbounds for (row, edges) in enumerate(incidence)
+        for (local_face, slot) in enumerate(edges)
+            iszero(slot) && continue
+            position = counts[slot]
+            signed_rows[position] = local_face == 2 ? -row : row
+            counts[slot] = position + 1
+        end
+    end
+    return _AlphaTriangleIncidence(slots, offsets, triangles, signed_rows)
+end
+
+@inline function _alpha_dual_root!(parents, cell)
+    @inbounds while !iszero(cell) && parents[cell] != cell
+        parent = parents[cell]
+        if !iszero(parent)
+            parents[cell] = parents[parent]
+        end
+        cell = parent
+    end
+    return cell
+end
+
+function _alpha_dual_incidence(filtration::Alpha{Int}, columns)
+    tetrahedra = simplex_dicts(filtration)[4]
+    max(length(tetrahedra), length(columns)) < typemax(Int32) || return nothing
+    ids = Dict{Int,Int32}()
+    sizehint!(ids, length(columns))
+    for (i, column) in enumerate(columns)
+        ids[index(column)] = i
+    end
+    rows = Simplex{3,Float64,Int}[]
+    sizehint!(rows, length(tetrahedra))
+    first, second = zeros(Int32, length(columns)), zeros(Int32, length(columns))
+    limit = threshold(filtration)
+    @inbounds for (id, grade) in tetrahedra
+        grade <= limit || continue
+        push!(rows, Simplex{3,Float64,Int}(id, grade))
+        a, b, c, d = _vertices(id, Val(4))
+        for face in (index((b, c, d)), index((a, c, d)), index((a, b, d)), index((a, b, c)))
+            i = get(ids, face, Int32(0))
+            iszero(i) && continue
+            if iszero(first[i])
+                first[i] = length(rows)
+            elseif iszero(second[i])
+                second[i] = length(rows)
+            else
+                return nothing
+            end
+        end
+    end
+    return rows, first, second
+end
+
+function _terminal_alpha_diagram(
+    matrix::CoboundaryMatrix{true,Mod{2},F}, cutoff, verbose, reps
+) where {F<:Alpha{Int,<:SVector{3}}}
+    filtration = matrix.filtration
+    if dim(matrix) != 1 || verbose || reps || !(cutoff >= 0) ||
+            length(filtration.points) < 8192 || isempty(simplex_dicts(filtration)[4])
+        return nothing
+    end
+
+    columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,Int})
+               if !haskey(matrix.reduced, triangle)]
+    isempty(columns) && return nothing
+    sort!(columns; rev=true)
+    incidence = _alpha_dual_incidence(filtration, columns)
+    incidence === nothing && return nothing
+    rows, first, second = incidence
+    # Reversing the dual graph sweep pairs each triangle with the earliest
+    # surviving tetrahedron, which is the pivot the column reducer picks.
+    parents = collect(Int32(1):Int32(length(rows)))
+    intervals = PersistenceInterval[]
+    @inbounds for (i, column) in enumerate(columns)
+        a = _alpha_dual_root!(parents, first[i])
+        b = _alpha_dual_root!(parents, second[i])
+        death_simplex = if a == b
+            nothing
+        else
+            # Keep the later row, or the exterior if the edge reaches it.
+            if iszero(a) || (!iszero(b) && isless(rows[b], rows[a]))
+                a, b = b, a
+            end
+            parents[a] = b
+            rows[a]
+        end
+        start = birth(column)
+        stop = isnothing(death_simplex) ? Inf : birth(death_simplex)
+        if stop - start > cutoff
+            push!(intervals, PersistenceInterval(start, stop, (; birth_simplex=column, death_simplex)))
+        end
+    end
+    diagram = PersistenceDiagram(sort!(intervals; by=persistence);
+        threshold=Float64(threshold(filtration)), dim=2, field=Mod{2}, filtration)
+    return postprocess_diagram(filtration, diagram)
+end

@@ -166,6 +166,35 @@ else
         end
     end
 
+    @testset "Indexed Alpha cofacets and terminal dual pairing" begin
+        PH = TDARipserer
+        points = [SA[x / 4, y / 2, 1.0z] for x in 1:23 for y in 1:23 for z in 1:16]
+        alpha = Alpha(points; threshold=Inf)
+        field = Mod{2}
+        _, columns, _ = PH.zeroth_intervals(alpha, 0.0, false, field, false)
+        incidence = PH._initial_alpha_context(alpha, columns, nothing)
+        @test incidence isa PH._AlphaTriangleIncidence
+        signed(simplex) = (sign(simplex), index(simplex), birth(simplex))
+        @test all(columns) do edge
+            expected = Tuple{Int,Int,Float64}[]
+            for triangle in PH.coboundary(alpha, edge)
+                push!(expected, signed(triangle))
+            end
+            actual = map(signed, collect(PH._indexed_coboundary(incidence, alpha, edge)))
+            actual == expected
+        end
+        geometry(simplex) = simplex === nothing ? nothing : (index(simplex), birth(simplex))
+        signature(diagrams) = [[(birth(interval), death(interval),
+            geometry(birth_simplex(interval)), geometry(death_simplex(interval)))
+            for interval in diagram] for diagram in diagrams]
+        for limit in (Inf, 0.7), cutoff in (0.0, 0.05)
+            truncated = typeof(alpha)(alpha.dicts, alpha.adj, limit, alpha.points)
+            plain = ripserer(truncated; dim_max=2, cutoff)
+            represented = ripserer(truncated; dim_max=2, cutoff, reps=2:2)
+            @test signature(plain) == signature(represented)
+        end
+    end
+
     @testset "Complete Alpha Cartesian grid certificate" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]

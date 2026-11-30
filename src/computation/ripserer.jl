@@ -247,6 +247,8 @@ function _ripserer(
 end
 
 _terminal_rips_pairs(::AbstractFiltration, _) = nothing
+_initial_alpha_context(_, _, default) = default
+_terminal_alpha_diagram(_, _, _, _) = nothing
 
 function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
     result = PersistenceDiagram[]
@@ -268,15 +270,24 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
         if !isnothing(apparent) && dim_max == 1
             filter!(c -> !_implicit_pair(apparent, c), to_reduce)
         end
-        matrix = CoboundaryMatrix{implicit}(
-            field, filtration, to_reduce, to_skip, dim_max == 1 ? apparent : intermediate
-        )
+        context = dim_max == 1 ? apparent : intermediate
+        if implicit && field === Mod{2} && !verbose && !parallel
+            context = _initial_alpha_context(filtration, to_reduce, context)
+        end
+        matrix = CoboundaryMatrix{implicit}(field, filtration, to_reduce, to_skip, context)
         for dim in 1:dim_max
             diagram = compute_intervals!(matrix, cutoff, verbose, _reps(reps, dim);
                 parallel_apparent=parallel && dim >= 2 && isnothing(matrix.apparent_pairs))
             push!(result, diagram)
             if dim < dim_max
                 terminal = dim + 1 == dim_max
+                if terminal
+                    top = _terminal_alpha_diagram(matrix, cutoff, verbose, _reps(reps, dim_max))
+                    if top !== nothing
+                        push!(result, top)
+                        break
+                    end
+                end
                 matrix = next_matrix(
                     matrix, verbose, terminal ? apparent : intermediate, Val(!terminal)
                 )
