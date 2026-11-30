@@ -208,6 +208,10 @@ function _ripserer(
     end
     if alg === :redzed && filtration isa Rips
         nv(filtration) >= 2 && index_overflow_check(filtration, field, min(dim_max, nv(filtration) - 2))
+    elseif alg === :cohomology && implicit && field === Mod{2} && dim_max == 2 &&
+            _can_reduce_alpha_dually(filtration, cutoff, verbose, _reps(reps, 2))
+        # The dual graph uses tetrahedron indices without coefficient bits.
+        index_overflow_check(filtration, field, 1)
     else
         index_overflow_check(filtration, field, dim_max)
     end
@@ -249,6 +253,7 @@ end
 _terminal_rips_pairs(::AbstractFiltration, _) = nothing
 _initial_alpha_context(_, _, default) = default
 _terminal_alpha_diagram(_, _, _, _) = nothing
+_can_reduce_alpha_dually(_, _, _, _) = false
 
 function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
     result = PersistenceDiagram[]

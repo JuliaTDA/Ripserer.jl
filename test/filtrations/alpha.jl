@@ -197,6 +197,30 @@ else
         end
     end
 
+    if Int === Int64
+        @testset "Native tetrahedron indices in terminal Alpha reduction" begin
+            PH = TDARipserer
+            n = 110_000
+            # A single tetrahedron on high-numbered vertices exercises index packing
+            # without triangulating a large point cloud in the test suite.
+            a, b, c, d = n, n - 1, n - 2, n - 3
+            tetrahedron = index((a, b, c, d))
+            dicts = [
+                Dict(i => 0.0 for i in 1:n),
+                Dict(index(edge) => 1.0 for edge in ((a, b), (a, c), (a, d), (b, c), (b, d), (c, d))),
+                Dict(index(face) => 2.0 for face in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))),
+                Dict(tetrahedron => 3.0),
+            ]
+            alpha = Alpha(dicts, PH._alpha_adjacency_matrix(dicts), Inf, fill(SA[0.0, 0.0, 0.0], n))
+
+            @test_throws OverflowError PH.index_overflow_check(alpha, Mod{2}, 2)
+            interval = only(ripserer(alpha; dim_max=2)[3])
+            @test (birth(interval), death(interval)) == (2.0, 3.0)
+            @test index(death_simplex(interval)) === tetrahedron
+            @test_throws OverflowError ripserer(alpha; dim_max=2, reps=2:2)
+        end
+    end
+
     @testset "Complete Alpha Cartesian grid certificate" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]

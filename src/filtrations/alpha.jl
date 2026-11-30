@@ -1063,21 +1063,28 @@ function _alpha_dual_incidence(filtration::Alpha{I}, columns) where {I}
     return rows, first, second
 end
 
+function _can_reduce_alpha_dually(
+    filtration::Alpha{I,<:SVector{3}}, cutoff, verbose, reps
+) where {I<:Union{Int,Int128}}
+    return !verbose && !reps && cutoff >= 0 && length(filtration.points) >= 8192 &&
+           !isempty(simplex_dicts(filtration)[4])
+end
+
 function _terminal_alpha_diagram(
     matrix::CoboundaryMatrix{true,Mod{2},F}, cutoff, verbose, reps
 ) where {I<:Union{Int,Int128},F<:Alpha{I,<:SVector{3}}}
     filtration = matrix.filtration
-    if dim(matrix) != 1 || verbose || reps || !(cutoff >= 0) ||
-            length(filtration.points) < 8192 || isempty(simplex_dicts(filtration)[4])
-        return nothing
-    end
+    dim(matrix) == 1 && _can_reduce_alpha_dually(filtration, cutoff, verbose, reps) || return nothing
 
     columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,I})
                if !haskey(matrix.reduced, triangle)]
-    isempty(columns) && return nothing
     sort!(columns; rev=true)
-    incidence = _alpha_dual_incidence(filtration, columns)
-    incidence === nothing && return nothing
+    incidence = isempty(columns) ? nothing : _alpha_dual_incidence(filtration, columns)
+    if incidence === nothing
+        # The fallback stores coefficient bits alongside tetrahedron indices.
+        index_overflow_check(filtration, Mod{2}, 2)
+        return nothing
+    end
     rows, first, second = incidence
     # Reversing the dual graph sweep pairs each triangle with the earliest
     # surviving tetrahedron, which is the pivot the column reducer picks.
