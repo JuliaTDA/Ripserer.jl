@@ -41,13 +41,14 @@ function _h2_signed_star!(columns, side, a, b, root, root_value)
     end
 end
 
-function _h2_integral_chains(points, ranks, ties, last_grade)
+function _h2_integral_chains(points, ranks, ties, last_grade; project_edges=true)
     columns = Dict{NTuple{3,Int},Dict{Int,BigInt}}()
     relations = Dict{Int,BigInt}[]
     edges = Dict{Tuple{Int,Int},Dict{Int,BigInt}}()
     triangle_boundaries = Dict{Int,BigInt}[]
+    row_grades, relation_grades = Int[], Int[]
     edge_count = 0
-    _h2_visit_links!(points, ranks, ties, last_grade; empty_links=true) do a, b, grade, event, fine, upper, lower, reps
+    _h2_visit_links!(points, ranks, ties, last_grade; empty_links=project_edges) do a, b, grade, event, fine, upper, lower, reps
         if isempty(upper)
             edge_count += 1
             edges[(a, b)] = Dict(edge_count => big(1))
@@ -55,10 +56,12 @@ function _h2_integral_chains(points, ranks, ties, last_grade)
         end
         root = isempty(reps) ? first(upper) : first(reps)[1]
         # Cancelling the first triangle sets [a,b] = [a,root] - [b,root].
-        edge = Dict{Int,BigInt}()
-        _h2_add_edge!(edge, edges, a, root, 1)
-        _h2_add_edge!(edge, edges, b, root, -1)
-        edges[(a, b)] = edge
+        if project_edges
+            edge = Dict{Int,BigInt}()
+            _h2_add_edge!(edge, edges, a, root, 1)
+            _h2_add_edge!(edge, edges, b, root, -1)
+            edges[(a, b)] = edge
+        end
         root_value = Dict{Int,BigInt}()
         _h2_signed_star!(columns, upper, a, b, root, root_value)
         isempty(lower) && return
@@ -66,11 +69,14 @@ function _h2_integral_chains(points, ranks, ties, last_grade)
             # The second root leaves a triangle with signed boundary
             # [b,bottom] - [a,bottom] + [a,b] in earlier edge coordinates.
             bottom = first(lower)
-            boundary = copy(edge)
-            _h2_add_edge!(boundary, edges, b, bottom, 1)
-            _h2_add_edge!(boundary, edges, a, bottom, -1)
-            push!(triangle_boundaries, boundary)
-            root_value[length(triangle_boundaries)] = 1
+            if project_edges
+                boundary = copy(edges[(a, b)])
+                _h2_add_edge!(boundary, edges, b, bottom, 1)
+                _h2_add_edge!(boundary, edges, a, bottom, -1)
+                push!(triangle_boundaries, boundary)
+            end
+            push!(row_grades, grade)
+            root_value[length(row_grades)] = 1
             _h2_signed_star!(columns, lower, a, b, bottom, root_value)
             return
         end
@@ -85,10 +91,13 @@ function _h2_integral_chains(points, ranks, ties, last_grade)
             _h2_add_triangle!(column, columns, a, x, y, -1)
             _h2_add_triangle!(column, columns, a, b, y, 1)
             _h2_add_triangle!(column, columns, a, b, x, -1)
-            isempty(column) || push!(relations, column)
+            if !isempty(column)
+                push!(relations, column)
+                push!(relation_grades, grade)
+            end
         end
     end
-    return edge_count, triangle_boundaries, relations
+    return (; edge_count, triangle_boundaries, relations, row_grades, relation_grades)
 end
 
 """

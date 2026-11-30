@@ -106,6 +106,7 @@ only(planar_one_loop_type(square; squared_cutoff=1)).decomposition
 ```@docs
 planar_rips_h2
 planar_h2_integral
+planar_h2_integral_barcode
 ```
 
 ```julia
