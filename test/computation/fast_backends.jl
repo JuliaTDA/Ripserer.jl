@@ -911,6 +911,30 @@ end
     end
 end
 
+@testset "Forward collapse summarizes multiple neighborhood word groups" begin
+    total = 4100
+    labels = [1, 3, 64, 65, 4095, 4096, 4097, 4100]
+    sources, targets = Int[], Int[]
+    weights = Float32[]
+    for j in eachindex(labels), i in 1:(j - 1)
+        u, v = labels[i], labels[j]
+        weight = Float32(1 + mod(i + 3j, 4))
+        push!(sources, u, v)
+        push!(targets, v, u)
+        push!(weights, weight, weight)
+    end
+    input = sparse(sources, targets, weights, total, total)
+    filtration = Rips(input; threshold=4f0)
+    edges = sort!(PH.edges(filtration))
+    endpoints = [minmax(Int.(PH.vertices(e))...) for e in edges]
+    result = PH._packed_core_graph(zeros(Float32, total), edges, endpoints, false,
+                                  PH._ForwardWordSummary(total))
+    @test result == PH.adjacency_matrix(EdgeCollapsedRips(filtration; backend=:packed))
+    @test PH._prefer_wide_packed_collapse(12288, 16 * 12288)
+    @test !PH._prefer_wide_packed_collapse(12288, 16 * 12288 - 1)
+    @test !PH._prefer_wide_packed_collapse(16385, 16 * 16385)
+end
+
 @testset "Backward edge collapse and components" begin
     # Interleave components so local simplex indices differ from global ones.
     D = fill(8, 11, 11)
@@ -1011,7 +1035,7 @@ end
             edges = PH.edges(f)
             @test length(edges) >= 4096
             signature(s) = (birth(s), index(s))
-            @test signature.(PH._sort_backward_edges!(copy(edges))) ==
+            @test signature.(PH._sort_collapse_edges!(copy(edges))) ==
                 signature.(sort!(edges))
         end
         reference = EdgeCollapsedRips(f; backend=:backward)
@@ -1208,7 +1232,7 @@ end
         push!(grades, grade, grade)
     end
     filtration = Rips(sparse(rows, cols, grades, n, n); threshold=5.0f0)
-    simplices = PH._sort_backward_edges!(PH.edges(filtration))
+    simplices = PH._sort_collapse_edges!(PH.edges(filtration))
     endpoints = [minmax(Int.(vertices(edge))...) for edge in simplices]
     births = PH.births(filtration)
     for passes in (1, 3)

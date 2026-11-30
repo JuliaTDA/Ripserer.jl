@@ -167,6 +167,62 @@ function columns_to_reduce(pairs::_SparseRipsApparentPairs, faces)
     end
 end
 
+# Earlier cofacets of the same parent already satisfy two or more of
+# the incident-edge tests. Check the remaining edge and its grade.
+@inline function _earlier_sparse_witness(adj, vertices, grades, vertex, grade)
+    rows, weights = rowvals(adj), nonzeros(adj)
+    @inbounds start, p = adj.colptr[vertex], adj.colptr[vertex + 1] - 1
+    @inbounds for i in eachindex(vertices, grades)
+        grades[i] <= grade || continue
+        candidate = vertices[i]
+        while p >= start && rows[p] > candidate
+            p -= 1
+        end
+        p < start && return false
+        rows[p] == candidate && weights[p] <= grade && return true
+    end
+    return false
+end
+
+function _foreach_next_matrix_column(
+    visit::F, pairs::_SparseRipsApparentPairs, faces, ::Type{C}
+) where {F,C}
+    filtration = pairs.filtration
+    adj = adjacency_matrix(filtration)
+    rows, weights = rowvals(adj), nonzeros(adj)
+    limit = threshold(filtration)
+    earlier = Int[]
+    grades = eltype(weights)[]
+    for parent in faces
+        empty!(earlier)
+        empty!(grades)
+        cb = SparseCoboundary{false}(filtration, parent)
+        vs = cb.vertices
+        ptrs = cb.ptrs_begin
+        @inbounds while true
+            ptrs, w = _next_common(ptrs, cb.ptrs_end, rows, first(vs))
+            iszero(ptrs[1]) && break
+            grade = birth(parent)
+            for ptr in ptrs
+                weight = weights[ptr]
+                if weight > limit
+                    grade = weight
+                    break
+                end
+                grade = ifelse(weight > grade, weight, grade)
+            end
+            grade > limit && continue
+            apparent = _earlier_sparse_witness(adj, earlier, grades, w, grade)
+            push!(earlier, w)
+            push!(grades, grade)
+            if !apparent
+                visit(C(index((convert(eltype(vs), w), vs...)), grade))
+            end
+        end
+    end
+    return nothing
+end
+
 # Among equal-grade cofacets, adding the largest possible vertex gives the
 # oldest cofacet. If the new vertex exceeds every vertex of the column,
 # deleting it gives the youngest facet. The pair is therefore apparent.

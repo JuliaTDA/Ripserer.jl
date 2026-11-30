@@ -91,6 +91,13 @@ end
 
 _next_matrix_columns(source, faces, _) = columns_to_reduce(source, faces)
 
+function _foreach_next_matrix_column(visit::F, source, faces, ::Type{C}) where {F,C}
+    for simplex in _next_matrix_columns(source, faces, C)
+        visit(simplex)
+    end
+    return nothing
+end
+
 function next_matrix(
         matrix::CoboundaryMatrix{I}, verbose, apparent=nothing,
         keep_cleared::Val{Keep}=Val(true),
@@ -112,11 +119,8 @@ function next_matrix(
     if verbose
         progbar = ProgressUnknown("Assembling columns:")
     end
-    for simplex in _next_matrix_columns(
-        source,
-        Iterators.flatten((matrix.columns_to_reduce, matrix.columns_to_skip)),
-        C,
-    )
+    faces = Iterators.flatten((matrix.columns_to_reduce, matrix.columns_to_skip))
+    _foreach_next_matrix_column(source, faces, C) do simplex
         if haskey(matrix.reduced, simplex)
             Keep && push!(new_to_skip, abs(simplex))
         else

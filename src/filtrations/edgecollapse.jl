@@ -99,9 +99,9 @@ end
 
 @inline _backward_edge_grade(edge) = birth(edge)
 
-_sort_backward_edges!(simplices) = sort!(simplices)
+_sort_collapse_edges!(simplices) = sort!(simplices)
 
-function _sort_backward_edges!(simplices::Vector{Simplex{1,Float32,I}}) where {I}
+function _sort_collapse_edges!(simplices::Vector{Simplex{1,Float32,I}}) where {I}
     # Sort the Float32 grade and reverse simplex index with one scalar key.
     # Use the ordinary simplex order when the keys would not fit.
     length(simplices) >= 4096 &&
@@ -415,17 +415,23 @@ function _core_graph(filtration::Rips; verbose=false, backend=:auto, passes=1)
         end
     end
     simplices = _collapse_edges(filtration)
-    backend === :backward ? _sort_backward_edges!(simplices) : sort!(simplices)
+    _sort_collapse_edges!(simplices)
     endpoints = [minmax(Int.(vertices(e))...) for e in simplices]
     if backend === :backward
         return _backward_core_graph(filtration, simplices, endpoints, verbose, passes)
     elseif backend === :packed ||
             (backend === :auto && _prefer_packed_collapse(nv(filtration), length(simplices)))
         return _packed_core_graph(births(filtration), simplices, endpoints, verbose)
-    elseif backend === :auto && !verbose && nv(filtration) > 8192 &&
+    elseif backend === :auto && nv(filtration) > 8192 &&
             length(endpoints) >= max(10000, nv(filtration))
-        collapsed = _component_packed_core_graph(births(filtration), simplices, endpoints)
-        isnothing(collapsed) || return collapsed
+        vertex_births = births(filtration)
+        if !verbose
+            collapsed = _component_packed_core_graph(vertex_births, simplices, endpoints)
+            isnothing(collapsed) || return collapsed
+        end
+        if _prefer_wide_packed_collapse(nv(filtration), length(endpoints))
+            return _packed_core_graph(vertex_births, simplices, endpoints, verbose)
+        end
     end
     return _sparse_core_graph(filtration, simplices, endpoints, verbose)
 end
@@ -499,6 +505,10 @@ end
 # At 8192 vertices the two packed matrices together cost 16 MiB.
 _prefer_packed_collapse(n, m) = 32 <= n <= 8192 && m >= 4n
 
+# Bound both packed matrices to 64 MiB and require enough incident edges
+# to amortize scanning longer neighborhoods.
+_prefer_wide_packed_collapse(n, m) = 8192 < n <= 16384 && m >= 16n
+
 struct _CollapseSweep
     adjacency::Matrix{UInt64}
     scratch::Matrix{UInt64}
@@ -525,9 +535,30 @@ function _CollapseSweep(n, m)
         zeros(UInt64, cld(m, 64)), BinaryMaxHeap{Int}(), falses(m))
 end
 
+struct _ForwardWordSummary
+    occupied::Matrix{UInt64}
+    scratch::Matrix{UInt64}
+    shared::Vector{Int}
+end
+
+function _ForwardWordSummary(n)
+    occupied = zeros(UInt64, cld(cld(n, 64), 64), n)
+    for v in 1:n
+        q = _collapse_word(v)
+        occupied[_collapse_word(q), v] = _collapse_bit(q)
+    end
+    return _ForwardWordSummary(occupied, similar(occupied), Int[])
+end
+
+@inline _add_forward_word!(::Nothing, word, v) = nothing
+@inline function _add_forward_word!(summary::_ForwardWordSummary, word, v)
+    @inbounds summary.occupied[_collapse_word(word), v] |= _collapse_bit(word)
+    return nothing
+end
+
 # In a backward sweep, edges above the current position are absent unless they
 # survived. Catch up each queried column lazily using its sorted edge incidences.
-@inline function _refresh_collapse_column!(state, v, position, sweep)
+@inline function _refresh_collapse_column!(state, v, position, sweep, summary=nothing)
     incoming = state.incidences[v]
     @inbounds if state.refreshed[v] != sweep
         state.refreshed[v] = sweep
@@ -535,19 +566,28 @@ end
         for q in axes(state.adjacency, 1)
             state.scratch[q, v] = state.adjacency[q, v]
         end
+        if summary !== nothing
+            for q in axes(summary.occupied, 1)
+                summary.scratch[q, v] = summary.occupied[q, v]
+            end
+        end
     end
     @inbounds while state.cursor[v] > 0
         j, u = incoming[state.cursor[v]]
         j <= position && break
         if !state.retained[j]
-            state.scratch[_collapse_word(u), v] &= ~_collapse_bit(u)
+            q = _collapse_word(u)
+            state.scratch[q, v] &= ~_collapse_bit(u)
+            if summary !== nothing && iszero(state.scratch[q, v])
+                summary.scratch[_collapse_word(q), v] &= ~_collapse_bit(q)
+            end
         end
         state.cursor[v] -= 1
     end
     return nothing
 end
 
-function _packed_dominated!(state, u, v, position, sweep)
+function _packed_dominated!(state, u, v, position, sweep, ::Nothing)
     forward = position == sweep
     adj = forward ? state.adjacency : state.scratch
     if !forward
@@ -567,6 +607,50 @@ function _packed_dominated!(state, u, v, position, sweep)
             forward || _refresh_collapse_column!(state, w, position, sweep)
             covered = true
             for r in eachindex(common)
+                if !iszero(common[r] & ~adj[r, w])
+                    covered = false
+                    break
+                end
+            end
+            covered && return true
+            candidates &= candidates - UInt64(1)
+        end
+    end
+    return false
+end
+
+function _packed_dominated!(state, u, v, position, sweep, summary::_ForwardWordSummary)
+    forward = position == sweep
+    adj = forward ? state.adjacency : state.scratch
+    occupied = forward ? summary.occupied : summary.scratch
+    if !forward
+        _refresh_collapse_column!(state, u, position, sweep, summary)
+        _refresh_collapse_column!(state, v, position, sweep, summary)
+    end
+    shared = summary.shared
+    empty!(shared)
+    common = state.common
+    @inbounds for group in axes(occupied, 1)
+        pending = occupied[group, u] & occupied[group, v]
+        while !iszero(pending)
+            q = 64 * (group - 1) + trailing_zeros(pending) + 1
+            pending &= pending - UInt64(1)
+            bits = adj[q, u] & adj[q, v]
+            if !iszero(bits)
+                common[q] = bits
+                push!(shared, q)
+            end
+        end
+    end
+    @inbounds for q in shared
+        candidates = common[q]
+        q == _collapse_word(u) && (candidates &= ~_collapse_bit(u))
+        q == _collapse_word(v) && (candidates &= ~_collapse_bit(v))
+        while !iszero(candidates)
+            w = 64 * (q - 1) + trailing_zeros(candidates) + 1
+            forward || _refresh_collapse_column!(state, w, position, sweep, summary)
+            covered = true
+            for r in shared
                 if !iszero(common[r] & ~adj[r, w])
                     covered = false
                     break
@@ -603,15 +687,23 @@ end
 end
 
 function _packed_core_graph(vertex_births::AbstractVector{T}, simplices, endpoints, verbose) where {T}
+    n = length(vertex_births)
+    summary = 8192 < n <= 16384 && length(simplices) < 128n ? _ForwardWordSummary(n) : nothing
+    return _packed_core_graph(vertex_births, simplices, endpoints, verbose, summary)
+end
+
+function _packed_core_graph(vertex_births::AbstractVector{T}, simplices, endpoints, verbose, summary) where {T}
     state = _CollapseSweep(length(vertex_births), length(simplices))
     weights = Vector{T}(undef, length(simplices))
     verbose && (progbar = Progress(length(simplices); desc="Collapsing edges..."))
     @inbounds for (i, (u, v)) in enumerate(endpoints)
         state.adjacency[_collapse_word(u), v] |= _collapse_bit(u)
         state.adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+        _add_forward_word!(summary, _collapse_word(u), v)
+        _add_forward_word!(summary, _collapse_word(v), u)
         push!(state.incidences[u], (i, v))
         push!(state.incidences[v], (i, u))
-        if !_packed_dominated!(state, u, v, i, i)
+        if !_packed_dominated!(state, u, v, i, i, summary)
             state.retained[i] = true
             weights[i] = birth(simplices[i])
             _queue_incident_edges!(state, u, i, i)
@@ -619,7 +711,7 @@ function _packed_core_graph(vertex_births::AbstractVector{T}, simplices, endpoin
             while !isempty(state.pending_words)
                 j = _pop_pending_edge!(state)
                 a, b = endpoints[j]
-                _packed_dominated!(state, a, b, j, i) && continue
+                _packed_dominated!(state, a, b, j, i, summary) && continue
                 state.retained[j] = true
                 weights[j] = weights[i]
                 _queue_incident_edges!(state, a, j, i)
@@ -1365,8 +1457,10 @@ The packed backend uses two packed neighborhood matrices and a descending
 worklist of eligible edges. It uses quadratic space in the number of vertices
 for the matrices. `backend=:auto` selects between them by graph size and edge
 count, and `:sparse` and `:packed` select a backend explicitly. Automatic selection
-uses packed neighborhoods for 32–4096 vertices with at least four edges per
-vertex (mean degree at least eight).
+uses packed neighborhoods for 32–8192 vertices with at least four edges per
+vertex (mean degree at least eight). Larger graphs can use packed neighborhoods
+through 16,384 vertices with at least 16 edges per vertex. Eligible small
+components are processed separately before trying the larger packed matrices.
 
 The `:backward` backend shifts and trims edges in descending filtration order.
 It stores Int32 ranks densely or only for present edges. It chooses a
