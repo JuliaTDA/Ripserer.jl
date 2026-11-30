@@ -92,6 +92,10 @@ struct _CubicalDualGrid{T}
     grades::Vector{T}
 end
 
+struct _CubicalImageDualGrid
+    parent::Vector{Int32}
+end
+
 # The reverse sweep changes parent links and leaves the birth grades intact.
 Base.copy(grid::_CubicalDualGrid) = _CubicalDualGrid(copy(grid.parent), grid.grades)
 
@@ -170,14 +174,12 @@ function _prepare_cubical_star_rows!(primal_parent, dual_parent, grades, masks, 
                     corners &= corners - 1
                     target = Int((projection >>> (2i)) & 0x03)
                     square = squares[i + 1]
-                    if i == target
-                        # The exterior has no grade.
-                        grades[square] = if cubemap === nothing
-                            dual_parent[square] = square
-                            _cubical_image_square_grade(data, grade, square, width)
-                        else
-                            cubemap[map_vertex + corners_in_map[i + 1]]
-                        end
+                    if i == target && cubemap === nothing
+                        # A negative link marks a root and identifies the
+                        # input vertex that supplied its grade.
+                        dual_parent[square] = -vertex
+                    elseif i == target
+                        grades[square] = cubemap[map_vertex + corners_in_map[i + 1]]
                     else
                         dual_parent[square] = squares[target + 1]
                     end
@@ -206,14 +208,13 @@ function _cubical_star_events(masks, count)
     return resize!(events, count)
 end
 
-struct _CubicalImageScratch{T}
+struct _CubicalImageScratch
     primal::Vector{Int32}
     dual::Vector{Int32}
-    grades::Vector{T}
     masks::Vector{UInt8}
 end
 
-# Buffers contain only provisional parents, grades and masks. A worker
+# Buffers contain only provisional links and masks. A worker
 # removes the sole cached entry before mutating it; nothing here is returned
 # in a diagram. Bound retained storage using the actual vector extents.
 const _cubical_image_scratch = Ref{Union{Nothing,_CubicalImageScratch}}(nothing)
@@ -223,24 +224,30 @@ const _CUBICAL_IMAGE_SCRATCH_BYTES = 72 << 20
 function _take_cubical_image_scratch(data::Matrix{T}, ::Nothing) where {T<:Union{UInt8,Float32,Float64}}
     n = length(data)
     exterior = n + size(data, 1) + 2
-    bytes = 5 * Int64(n) + (sizeof(T) + 4) * Int64(exterior)
-    n >= (1 << 18) && bytes <= _CUBICAL_IMAGE_SCRATCH_BYTES &&
+    n >= (1 << 18) && 5 * Int64(n) <= _CUBICAL_IMAGE_SCRATCH_BYTES &&
         ccall(:jl_generating_output, Cint, ()) == 0 || return nothing
     reused = lock(_cubical_image_scratch_lock) do
         slot = _cubical_image_scratch[]
         _cubical_image_scratch[] = nothing
         return slot
     end
-    if reused isa _CubicalImageScratch{T} && length(reused.primal) == n &&
-        length(reused.dual) == exterior
-        return reused
+    if reused isa _CubicalImageScratch && length(reused.primal) == n
+        if length(reused.dual) == exterior
+            return reused
+        end
+        return _CubicalImageScratch(reused.primal, Vector{Int32}(undef, exterior), reused.masks)
     end
     return _CubicalImageScratch(Vector{Int32}(undef, n), Vector{Int32}(undef, exterior),
-                                Vector{T}(undef, exterior), Vector{UInt8}(undef, n))
+                                Vector{UInt8}(undef, n))
 end
 _take_cubical_image_scratch(data, cubemap) = nothing
 
 function _release_cubical_image_scratch(scratch::_CubicalImageScratch)
+    bytes = 5 * Int64(length(scratch.primal)) + 4 * Int64(length(scratch.dual))
+    if bytes > _CUBICAL_IMAGE_SCRATCH_BYTES
+        # The primal links and masks fit on their own for larger images.
+        scratch = _CubicalImageScratch(scratch.primal, Int32[], scratch.masks)
+    end
     lock(_cubical_image_scratch_lock) do
         _cubical_image_scratch[] = scratch
     end
@@ -264,7 +271,10 @@ function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtrati
     dual_parent[1:(width + 1)] .= exterior
     dual_parent[(len + 2):exterior] .= exterior
     dual_parent[(2width + 1):width:(len + 1)] .= exterior
-    grades = scratch === nothing ? Vector{T}(undef, exterior) : scratch.grades
+    if cubemap === nothing
+        dual_parent[exterior] = 0
+    end
+    grades = cubemap === nothing ? nothing : Vector{T}(undef, exterior)
     masks = scratch === nothing ? Vector{UInt8}(undef, len) : scratch.masks
     limit = threshold(filtration)
 
@@ -288,7 +298,9 @@ function _prepare_cubical_lower_stars(filtration::Cubical{2,T}, cubemap=filtrati
         _prepare_cubical_star_rows!(primal_parent, dual_parent,
             grades, masks, events, data, cubemap, limit, 1:height)
     end
-    return primal_parent, _CubicalDualGrid(dual_parent, grades), masks, events
+    dual = cubemap === nothing ? _CubicalImageDualGrid(dual_parent) :
+        _CubicalDualGrid(dual_parent, grades)
+    return primal_parent, dual, masks, events
 end
 
 @inline function _cubical_vertex_isless(data, a, b)
@@ -304,10 +316,41 @@ end
     return (bits & sign_bit) == 0 ? (bits ⊻ sign_bit) : ~bits
 end
 
+# IDs arrive in ascending order. A stable sort of the upper words
+# preserves that order within a grade prefix without sorting the IDs.
+function _order_cubical_image_prefixes(words)
+    bins = 2048
+    mask = UInt64(bins - 1)
+    hist = zeros(Int32, bins, 3)
+    @inbounds for word in words
+        hist[Int((word >>> 32) & mask) + 1, 1] += 1
+        hist[Int((word >>> 43) & mask) + 1, 2] += 1
+        hist[Int((word >>> 54) & mask) + 1, 3] += 1
+    end
+    scratch = similar(words)
+    @inbounds for pass in 1:3
+        offset = Int32(1)
+        for bin in 1:bins
+            count = hist[bin, pass]
+            hist[bin, pass] = offset
+            offset += count
+        end
+        shift = 32 + 11 * (pass - 1)
+        for word in words
+            bin = Int((word >>> shift) & mask) + 1
+            dest = hist[bin, pass]
+            scratch[dest] = word
+            hist[bin, pass] = dest + Int32(1)
+        end
+        words, scratch = scratch, words
+    end
+    return words
+end
+
 function _ordered_cubical_float_words(
     ids, grades,
-    ::Val{ReverseGrade}, ::Val{ReverseID}
-) where {ReverseGrade,ReverseID}
+    ::Val{ReverseGrade}, ::Val{ReverseID}, ::Val{PrefixOnly}=Val(false)
+) where {ReverseGrade,ReverseID,PrefixOnly}
     words = Vector{UInt64}(undef, length(ids))
     @inbounds for i in eachindex(ids)
         word = _cubical_float_word(grades[ids[i]])
@@ -322,7 +365,7 @@ function _ordered_cubical_float_words(
         key = ReverseID ? ~key : key
         words[i] = (((words[i] - low) >>> shift) << 32) | UInt64(key)
     end
-    sort!(words)
+    words = PrefixOnly && length(words) >= 65536 ? _order_cubical_image_prefixes(words) : sort!(words)
     return _refine_cubical_float_words!(words, grades, shift, Val(ReverseGrade), Val(ReverseID))
 end
 
@@ -354,8 +397,10 @@ function _refine_cubical_float_words!(
     return words
 end
 
-function _sort_cubical_float_indices!(ids, grades, reverse_grade, ::Val{ReverseID}) where {ReverseID}
-    words = _ordered_cubical_float_words(ids, grades, reverse_grade, Val(ReverseID))
+function _sort_cubical_float_indices!(
+    ids, grades, reverse_grade, ::Val{ReverseID}, prefix_order=Val(false)
+) where {ReverseID}
+    words = _ordered_cubical_float_words(ids, grades, reverse_grade, Val(ReverseID), prefix_order)
     @inbounds for i in eachindex(ids)
         key = words[i] % UInt32
         ids[i] = ReverseID ? ~key : key
@@ -364,7 +409,7 @@ function _sort_cubical_float_indices!(ids, grades, reverse_grade, ::Val{ReverseI
 end
 
 _sort_cubical_float_events!(events, data) =
-    _sort_cubical_float_indices!(events, data, Val(false), Val(false))
+    _sort_cubical_float_indices!(events, data, Val(false), Val(false), Val(true))
 
 function _sort_cubical_lower_stars!(events, data, keys)
     if isnothing(keys)
@@ -466,9 +511,18 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
         sizehint!(intervals, _cubical_image_primal_capacity(parent, data, limit))
     end
     dual_capacity = 0
+    retained = 0
     @inbounds for vertex in events
-        flags = masks[vertex] & 0x0f
-        iszero(flags) && continue
+        event = masks[vertex]
+        flags = event & 0x0f
+        if iszero(flags)
+            if PruneDual
+                # Above the threshold, the reverse sweep still needs the event.
+                retained += 1
+                events[retained] = vertex
+            end
+            continue
+        end
         root = _cubical_root!(parent, vertex)
         grade = data[vertex]
         remaining = count_ones(flags)
@@ -486,11 +540,14 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
         end
         if PruneDual
             # The primal and dual sweeps share the c-1 unions of a lower
-            # link with c components. Store the remaining budget in the
-            # low bits, whose population count the reverse sweep reads.
-            masks[vertex] = iszero(remaining) ? 0x00 :
-                (masks[vertex] & 0xf0) | ((UInt8(1) << remaining) - 0x01)
-            dual_capacity += remaining
+            # link with c components. Compact surviving events into the
+            # part already visited and store their budgets in the low bits.
+            if !iszero(remaining)
+                retained += 1
+                events[retained] = vertex
+                masks[vertex] = (event & 0xf0) | ((UInt8(1) << remaining) - 0x01)
+                dual_capacity += remaining
+            end
         end
     end
     @inbounds for vertex in eachindex(parent)
@@ -498,15 +555,52 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
         parent[vertex] == vertex && grade <= limit && Inf - Float64(grade) > cutoff || continue
         _record_image_pair!(intervals, grid, vertex, 0, 1, grade, grade, Val(0))
     end
-    return PruneDual ? (intervals, reserve ? dual_capacity : 0) : intervals
+    if PruneDual
+        resize!(events, retained)
+        return intervals, reserve ? dual_capacity : 0
+    end
+    return intervals
 end
 
-function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGrid, masks, events,
+@inline _cubical_image_dual_root!(dual::_CubicalDualGrid, square) =
+    _cubical_root!(dual.parent, square)
+
+@inline function _cubical_image_dual_root!(dual::_CubicalImageDualGrid, square)
+    parent = dual.parent
+    @inbounds link = parent[square]
+    @inbounds while link > 0
+        next = parent[link]
+        next <= 0 && return link
+        parent[square] = next
+        square = next
+        link = parent[square]
+    end
+    return square
+end
+
+@inline _cubical_image_dual_grade(dual::_CubicalDualGrid, _, square) =
+    @inbounds dual.grades[square]
+@inline _cubical_image_dual_grade(dual::_CubicalImageDualGrid, data, square) =
+    @inbounds data[-dual.parent[square]]
+
+@inline function _cubical_image_dual_merge(dual, data, exterior, u, v)
+    u == exterior && return u, v, _cubical_image_dual_grade(dual, data, v)
+    v == exterior && return v, u, _cubical_image_dual_grade(dual, data, u)
+    a = _cubical_image_dual_grade(dual, data, u)
+    b = _cubical_image_dual_grade(dual, data, v)
+    return (a > b || (a == b && u > v)) ? (u, v, b) : (v, u, a)
+end
+
+@inline _cubical_image_dual_death(::_CubicalDualGrid, data, latest, square, width) = latest
+@inline _cubical_image_dual_death(::_CubicalImageDualGrid, data, latest, square, width) =
+    _cubical_image_square_grade(data, latest, square, width)
+
+function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual, masks, events,
                                   ::Type{R}=PersistenceInterval, capacity::Int=0) where {T,R}
     data = f.data
     width = Int32(size(data, 1))
     grid = CartesianIndices(data)
-    parent, grades = dual.parent, dual.grades
+    parent = dual.parent
     exterior = Int32(length(parent))
     limit = threshold(f)
     intervals = R[]
@@ -522,10 +616,10 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGri
             axis = trailing_zeros(flags) + 1
             flags &= flags - UInt8(1)
             previous = _previous_cubical_axis(axis)
-            u = _cubical_root!(parent, squares[previous])
-            v = _cubical_root!(parent, squares[axis])
+            u = _cubical_image_dual_root!(dual, squares[previous])
+            v = _cubical_image_dual_root!(dual, squares[axis])
             u == v && continue
-            old, young = _older_dual(grades, exterior, u, v) ? (u, v) : (v, u)
+            old, young, latest = _cubical_image_dual_merge(dual, data, exterior, u, v)
             parent[young] = old
             merges += 1
             # A disconnected lower link with c components changes χ by
@@ -540,7 +634,9 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGri
             # Run the full reverse sweep so that deaths above the
             # filtration limit are correctly reported as essential.
             grade > limit && continue
-            d = grades[young]
+            # Signed zero ties compare equally when choosing the elder.
+            # Restore the exact square grade when reporting its death.
+            d = _cubical_image_dual_death(dual, data, latest, young, width)
             censored = d > limit
             death = censored ? Inf : d
             Float64(death) - Float64(grade) > cutoff || continue
@@ -580,6 +676,14 @@ function _cubical_image_diagram(filtration, field, ::Val{D}, intervals) where {D
     return _cubical_diagram(filtration, field, D, intervals)
 end
 
+struct _CubicalImageDurations{A,P}
+    data::A
+    pairs::P
+end
+
+@inline Base.getindex(durations::_CubicalImageDurations, i::Integer) =
+    @inbounds _image_pair_duration(durations.data, durations.pairs[i])
+
 function _cubical_image_diagram(filtration, field, dimension::Val{D},
                                  pairs::Vector{_CubicalImagePair{T}}) where {D,T}
     data = filtration.data
@@ -590,15 +694,17 @@ function _cubical_image_diagram(filtration, field, dimension::Val{D},
             intervals[i] = _image_interval(data, grid, pairs[i], dimension)
         end
     else
-        durations = [_image_pair_duration(data, pair) for pair in pairs]
         # Accepted pairs have positive durations. Prefix ties are refined
         # by the exact duration and discovery index before building metadata.
-        if length(durations) >= 65536
-            order = _ordered_cubical_float_words(eachindex(durations), durations, Val(false), Val(false))
+        if length(pairs) >= 65536
+            durations = _CubicalImageDurations(data, pairs)
+            order = _ordered_cubical_float_words(eachindex(pairs), durations, Val(false),
+                                                Val(false), Val(true))
             @inbounds for i in eachindex(pairs)
                 intervals[i] = _image_interval(data, grid, pairs[order[i] % UInt32], dimension)
             end
         else
+            durations = [_image_pair_duration(data, pair) for pair in pairs]
             @inbounds for (i, j) in enumerate(sortperm(durations))
                 intervals[i] = _image_interval(data, grid, pairs[j], dimension)
             end

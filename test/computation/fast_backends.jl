@@ -265,11 +265,16 @@ end
         primal, dual, masks, events = PH._prepare_cubical_lower_stars(filtration)
         p, d, m, e = PH._prepare_cubical_lower_stars(filtration, nothing)
         @test p == primal
-        @test d.parent == dual.parent
+        @test all(i -> (d.parent[i] <= 0 ? i : d.parent[i]) == dual.parent[i], eachindex(d.parent))
         @test m == masks
         @test e == events
         exterior = lastindex(dual.parent)
-        @test all(i -> i != dual.parent[i] || isequal(d.grades[i], dual.grades[i]), 1:(exterior - 1))
+        @test all(1:(exterior - 1)) do square
+            square == dual.parent[square] || return true
+            latest = PH._cubical_image_dual_grade(d, data, square)
+            grade = PH._cubical_image_dual_death(d, data, latest, square, size(data, 1))
+            return isequal(grade, dual.grades[square])
+        end
     end
 end
 
@@ -316,8 +321,10 @@ end
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)
     signed[1:2] .= (0.0, -0.0)
+    prefix_ties = rand(rng, [-2.0, 0.0, -0.0, 1.0, nextfloat(1.0), 1000.0], 70000)
     for data in (signed, randn(rng, Float32, 6000),
-                 round.(randn(rng, 6000); digits=2), 1 .+ 1e-13 .* randn(rng, 6000))
+                 round.(randn(rng, 6000); digits=2), 1 .+ 1e-13 .* randn(rng, 6000),
+                 prefix_ties)
         events = collect(Int32, eachindex(data))
         expected = sort(events; by=i -> (iszero(data[i]) ? zero(eltype(data)) : data[i], i))
         @test PH._sort_cubical_lower_stars!(events, data, nothing) == expected
