@@ -193,6 +193,8 @@ else
                 plain = ripserer(truncated; dim_max=2, cutoff)
                 represented = ripserer(truncated; dim_max=2, cutoff, reps=2:2)
                 @test signature(plain) == signature(represented)
+                terminal_h1 = ripserer(truncated; dim_max=1, cutoff)
+                @test signature(terminal_h1) == signature(represented[1:2])
             end
         end
     end

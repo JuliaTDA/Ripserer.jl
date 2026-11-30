@@ -968,12 +968,25 @@ function _indexed_coboundary(incidence::_AlphaTriangleIncidence, _, edge::Simple
     end
 end
 
+struct _AlphaRankedIncidence{I}
+    offsets::Vector{Int32}
+    triangles::Vector{Simplex{2,Float64,I}}
+    order::Vector{Int}
+    rows::Vector{Int32}
+end
+
 function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Union{Int,Int128}}
+    incidence = _alpha_triangle_incidence(alpha, columns, Val(false))
+    return isnothing(incidence) ? default : incidence
+end
+
+function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) where {I,Ranked}
     dicts = simplex_dicts(alpha)
     if nv(alpha) < 8192 || length(dicts) < 3 || isempty(columns) ||
             length(columns) >= typemax(Int32) || length(dicts[3]) >= typemax(Int32) ÷ 3
-        return default
+        return nothing
     end
+    Ranked && length(dicts[3]) >= _CUBICAL_PIVOT_TREE_LIMIT && return nothing
     slots = Dict{I,Int32}()
     sizehint!(slots, length(columns))
     for (slot, column) in enumerate(columns)
@@ -984,17 +997,22 @@ function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Uni
     incidence = NTuple{3,Int32}[]
     sizehint!(triangles, length(dicts[3]))
     sizehint!(incidence, length(dicts[3]))
-    # For a fixed edge, decreasing cofacet IDs give the decreasing order of
-    # the added vertices, matching SparseCoboundary.
-    ids = sort!(collect(keys(dicts[3])); rev=true)
+    triangles_by_id = dicts[3]
+    source = if Ranked
+        triangles_by_id
+    else
+        # Decreasing cofacet IDs match the vertex order of SparseCoboundary.
+        ids = sort!(collect(keys(triangles_by_id)); rev=true)
+        ((id, triangles_by_id[id]) for id in ids)
+    end
     limit = threshold(alpha)
-    @inbounds for id in ids
-        grade = dicts[3][id]
+    @inbounds for (id, grade) in source
         grade <= limit || continue
         a, b, c = _vertices(id, Val(3))
         edges = (get(slots, index((b, c)), Int32(0)), get(slots, index((a, c)), Int32(0)),
                  get(slots, index((a, b)), Int32(0)))
-        all(iszero, edges) && continue
+        # The ranked order also supplies every surviving triangle to H₂.
+        !Ranked && all(iszero, edges) && continue
         push!(triangles, Simplex{2,Float64,I}(id, grade))
         push!(incidence, edges)
         for slot in edges
@@ -1009,16 +1027,102 @@ function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Uni
         counts[i] = offsets[i]
     end
     offsets[end] = offset
-    signed_rows = Vector{Int32}(undef, offset - 1)
-    @inbounds for (row, edges) in enumerate(incidence)
-        for (local_face, slot) in enumerate(edges)
+    rows = Vector{Int32}(undef, offset - 1)
+    order = Ranked ? sortperm(triangles) : eachindex(triangles)
+    @inbounds for (row, triangle) in enumerate(order)
+        for (local_face, slot) in enumerate(incidence[triangle])
             iszero(slot) && continue
             position = counts[slot]
-            signed_rows[position] = local_face == 2 ? -row : row
+            rows[position] = !Ranked && local_face == 2 ? -row : row
             counts[slot] = position + 1
         end
     end
-    return _AlphaTriangleIncidence(slots, offsets, triangles, signed_rows)
+    if Ranked
+        return _AlphaRankedIncidence(offsets, triangles, order, rows)
+    else
+        return _AlphaTriangleIncidence(slots, offsets, triangles, rows)
+    end
+end
+
+function _try_ranked_alpha_h1!(
+    result, filtration::Alpha{I}, columns, cutoff, dim_max, reps,
+) where {I<:Union{Int,Int128}}
+    cutoff >= 0 && !_reps(reps, 1) || return false
+    if dim_max != 1 && !(dim_max == 2 &&
+            _can_reduce_alpha_dually(filtration, cutoff, false, _reps(reps, 2)))
+        return false
+    end
+    incidence = _alpha_triangle_incidence(filtration, columns, Val(true))
+    isnothing(incidence) && return false
+    reduction = _ranked_alpha_h1(filtration, columns, incidence, cutoff)
+    isnothing(reduction) && return false
+    first, pivots = reduction
+    if dim_max == 1
+        push!(result, first)
+    else
+        (; triangles, order) = incidence
+        remaining = eltype(triangles)[]
+        @inbounds for rank in reverse(eachindex(order))
+            iszero(pivots[rank]) && push!(remaining, triangles[order[rank]])
+        end
+        top = _alpha_dual_diagram(filtration, cutoff, remaining)
+        isnothing(top) && return false
+        push!(result, first, top)
+    end
+    return true
+end
+
+function _ranked_alpha_h1(filtration, columns, incidence, cutoff)
+    (; triangles, order, offsets, rows) = incidence
+    pivots = zeros(Int32, length(order))
+    tree = _CubicalPivotTree(length(order), Val(false))
+    tails = UInt32[]
+    starts = Int[1]
+    intervals = PersistenceInterval[]
+    @inbounds for (slot, column) in enumerate(columns)
+        first, last = offsets[slot], offsets[slot + 1] - Int32(1)
+        pivot = first <= last ? Int(rows[first]) : 0
+        if !iszero(pivot)
+            if iszero(pivots[pivot])
+                # Keep a reference to the original support when it needs no reduction.
+                pivots[pivot] = -slot
+            else
+                for i in first:last
+                    _flip_cubical_row!(tree, Int(rows[i]))
+                end
+                while !iszero(pivot)
+                    source = pivots[pivot]
+                    _flip_cubical_row!(tree, pivot)
+                    if iszero(source)
+                        pivots[pivot] = _store_cubical_tail!(tails, starts, tree, pivot)
+                        # Limit explicit fill-in and fall back to implicit chains if needed.
+                        length(tails) <= length(rows) || return nothing
+                        break
+                    elseif source < 0
+                        edge = -source
+                        for i in (offsets[edge] + Int32(1)):(offsets[edge + 1] - Int32(1))
+                            _flip_cubical_row!(tree, Int(rows[i]))
+                        end
+                    elseif source < _CUBICAL_PIVOT_TREE_LIMIT
+                        for i in starts[source]:(starts[source + 1] - 1)
+                            _apply_cubical_tail_entry!(tree, tails[i])
+                        end
+                    elseif source > _CUBICAL_PIVOT_TREE_LIMIT
+                        _flip_cubical_row!(tree, Int(source) - _CUBICAL_PIVOT_TREE_LIMIT)
+                    end
+                    pivot = _first_cubical_row(tree, pivot)
+                end
+            end
+        end
+        death_simplex = iszero(pivot) ? nothing : triangles[order[pivot]]
+        start = birth(column)
+        stop = isnothing(death_simplex) ? Inf : birth(death_simplex)
+        if stop - start > cutoff
+            push!(intervals, PersistenceInterval(start, stop, (; birth_simplex=column, death_simplex)))
+        end
+    end
+    first = postprocess_diagram(filtration, _backend_diagram(filtration, Mod{2}, 1, intervals))
+    return first, pivots
 end
 
 @inline function _alpha_dual_root!(parents, cell)
@@ -1079,12 +1183,18 @@ function _terminal_alpha_diagram(
     columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,I})
                if !haskey(matrix.reduced, triangle)]
     sort!(columns; rev=true)
-    incidence = isempty(columns) ? nothing : _alpha_dual_incidence(filtration, columns)
-    if incidence === nothing
+    diagram = _alpha_dual_diagram(filtration, cutoff, columns)
+    if isnothing(diagram)
         # The fallback stores coefficient bits alongside tetrahedron indices.
         index_overflow_check(filtration, Mod{2}, 2)
-        return nothing
     end
+    return diagram
+end
+
+function _alpha_dual_diagram(filtration::Alpha, cutoff, columns)
+    isempty(columns) && return nothing
+    incidence = _alpha_dual_incidence(filtration, columns)
+    isnothing(incidence) && return nothing
     rows, first, second = incidence
     # Reversing the dual graph sweep pairs each triangle with the earliest
     # surviving tetrahedron, which is the pivot the column reducer picks.
