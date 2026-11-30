@@ -82,20 +82,13 @@ function _integer_diagonal!(matrix::Matrix{BigInt}; smith::Bool)
     return diagonal
 end
 
-# Split integral unit summands while streaming oriented simplicial boundary columns.
-# Only the residual matrix with no known unit pivots needs dense integer arithmetic.
-function _integral_boundary(faces::Vector{NTuple{N,Int}}, cofaces; smith=false) where {N}
-    isempty(cofaces) && return (0, BigInt[])
-    label = Dict(face => i for (i, face) in enumerate(faces))
-    pivot_order = zeros(Int, length(faces))
+# Split integral unit summands while streaming signed boundary columns. The
+# input columns are work buffers and may be changed by reduction.
+function _integral_columns(row_count, columns; smith::Bool=false)
+    pivot_order = zeros(Int, row_count)
     units = Dict{Int,BigInt}[]
     residual = Dict{Int,BigInt}[]
-    for simplex in cofaces
-        column = Dict{Int,BigInt}()
-        for k in eachindex(simplex)
-            face = ntuple(j -> simplex[j + (j >= k)], N)
-            column[label[face]] = isodd(k) ? big(1) : big(-1)
-        end
+    for column in columns
         _clear_unit_pivots!(column, pivot_order, units)
         isempty(column) && continue
         pivot = 0
@@ -126,4 +119,20 @@ function _integral_boundary(faces::Vector{NTuple{N,Int}}, cofaces; smith=false) 
     end
     diagonal = _integer_diagonal!(matrix; smith=smith)
     return length(units) + length(diagonal), smith ? filter(>(1), diagonal) : BigInt[]
+end
+
+function _integral_simplex_column(simplex, labels, ::Val{N}) where {N}
+    column = Dict{Int,BigInt}()
+    for k in eachindex(simplex)
+        face = ntuple(j -> simplex[j + (j >= k)], N)
+        column[labels[face]] = isodd(k) ? big(1) : big(-1)
+    end
+    return column
+end
+
+function _integral_boundary(faces::Vector{NTuple{N,Int}}, cofaces; smith=false) where {N}
+    isempty(cofaces) && return (0, BigInt[])
+    labels = Dict(face => i for (i, face) in enumerate(faces))
+    columns = (_integral_simplex_column(simplex, labels, Val(N)) for simplex in cofaces)
+    return _integral_columns(length(faces), columns; smith=smith)
 end

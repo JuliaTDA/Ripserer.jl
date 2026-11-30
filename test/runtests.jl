@@ -40,6 +40,7 @@ if VERSION >= v"1.10" && !isnothing(Base.find_package("AbstractAlgebra"))
 end
 @safetestset "planar Rips H₂" begin
     include("computation/planar_rips_h2.jl")
+    include("computation/planar_h2_integral.jl")
 end
 @safetestset "planar Moore types" begin
     include("computation/planar_moore_type.jl")

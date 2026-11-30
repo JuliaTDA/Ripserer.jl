@@ -106,37 +106,46 @@ function _h2_reduce_relation!(basis, grades, result, column, grade)
     end
 end
 
-function _h2_compressed_pairs(points, ranks, ties)
+# Traverse nonempty edge links only, closing every fine event up to the
+# requested original grade. The buffers belong to the traversal.
+function _h2_visit_links!(visit, points, ranks, ties, last_grade)
     edges, fine, shift = _h2_edge_refinement(points, ranks, ties)
-    cone_grade = minimum(maximum(column) for column in eachcol(ranks))
     upper, lower, queue = Int[], Int[], Int[]
     seen = falses(length(points))
     reps = Tuple{Int,Int}[]
-    columns = Dict{NTuple{3,Int},BigInt}()
-    grades = Int[]
-    basis = BigInt[]
-    result = Tuple{Int,Int}[]
-    zero_column = big(0)
     for (event, (a, b)) in enumerate(edges)
         grade = ranks[a, b]
-        grade > cone_grade && break
+        grade > last_grade && break
         _h2_edge_lens!(upper, lower, a, b, event, points, fine, shift)
         if isempty(upper)
             isempty(lower) && continue
             upper, lower = lower, upper
         end
         _h2_edge_crossings!(reps, upper, lower, fine, event, seen, queue)
+        visit(a, b, grade, event, fine, upper, lower, reps)
+    end
+    return nothing
+end
+
+function _h2_compressed_pairs(points, ranks, ties)
+    cone_grade = minimum(maximum(column) for column in eachcol(ranks))
+    columns = Dict{NTuple{3,Int},BigInt}()
+    grades = Int[]
+    basis = BigInt[]
+    result = Tuple{Int,Int}[]
+    zero_column = big(0)
+    _h2_visit_links!(points, ranks, ties, cone_grade) do a, b, grade, event, fine, upper, lower, reps
         root = isempty(reps) ? first(upper) : first(reps)[1]
         # Pair the new edge ab with the root triangle in its first link component.
         _h2_project_star!(columns, upper, a, b, root, zero_column, zero_column)
-        isempty(lower) && continue
+        isempty(lower) && return
         if isempty(reps)
             # A second link component leaves one triangle row after cancellation.
             push!(grades, grade)
             push!(basis, zero_column)
             value = big(1) << (length(grades) - 1)
             _h2_project_star!(columns, lower, a, b, first(lower), value, zero_column)
-            continue
+            return
         end
         _, bottom = first(reps)
         # The tetrahedron on the first crossing joins the two spanning stars.
