@@ -37,6 +37,11 @@ function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, _) where {I,T}
     return _RipsApparentPairs(rips, neighbors)
 end
 
+function _packed_rips_adjacency_cutoff(n, reuse_dense_cofacets)
+    word_weight = reuse_dense_cofacets && n <= 1024 ? 4 : 8
+    return n * (word_weight * cld(n, 64) + 1)
+end
+
 function _terminal_rips_pairs(
     rips::Union{Rips{I,T,<:SparseMatrixCSC},EdgeCollapsedRips{I,T}}, _
 ) where {I,T}
@@ -47,9 +52,8 @@ function _terminal_rips_pairs(
     adj = adjacency_matrix(rips)
     # The dense view also serves intermediate dimensions on small collapsed
     # graphs. Preserve the existing selector for narrower simplex indices.
-    reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips && n <= 1024
-    word_weight = reusable ? 4 : 8
-    if n <= 2048 && nnz(adj) >= n * (word_weight * cld(n, 64) + 1)
+    reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips
+    if n <= 2048 && nnz(adj) >= _packed_rips_adjacency_cutoff(n, reusable)
         grades = Matrix(adj)
         return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
     end

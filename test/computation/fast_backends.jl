@@ -1486,3 +1486,38 @@ end
         end
     end
 end
+
+@testset "Adaptive backward collapse preserves exact barcodes" begin
+    rng = Xoshiro(73619)
+    cloud = randn(rng, 4, 144)
+    cloud ./= sqrt.(sum(abs2, cloud; dims=1))
+    D = Float32.(sqrt.(sum(abs2, reshape(cloud, 4, 144, 1) .- reshape(cloud, 4, 1, 144); dims=1))[1, :, :])
+    threshold = 1.2f0
+    filtration = Rips(D; threshold)
+    adaptive = EdgeCollapsedRips(filtration; passes=:auto)
+    @test EdgeCollapsedRips(D; threshold, backend=:backward, passes=:auto).adj == adaptive.adj
+    @test _signature(ripserer(adaptive; dim_max=3)) ==
+        _signature(ripserer(EdgeCollapsedRips(filtration); dim_max=3))
+    @test _signature(ripserer(EdgeCollapsedRips, D; threshold, passes=:auto, dim_max=3)) ==
+        _signature(ripserer(adaptive; dim_max=3))
+    match = findfirst(1:12) do passes
+        adaptive.adj == EdgeCollapsedRips(filtration; backend=:backward, passes).adj
+    end
+    @test !isnothing(match)
+    if !isnothing(match)
+        fixed = EdgeCollapsedRips(filtration; backend=:backward, passes=match)
+        roots = ripserer(adaptive; dim_max=3, reps=1:2)
+        reference = ripserer(fixed; dim_max=3, reps=1:2)
+        @test _simplex_signature.(roots) == _simplex_signature.(reference)
+        @test map(diagram -> representative.(diagram), roots[2:3]) ==
+            map(diagram -> representative.(diagram), reference[2:3])
+    end
+    @test_throws ArgumentError EdgeCollapsedRips(filtration; backend=:packed, passes=:auto)
+    @test_throws ArgumentError EdgeCollapsedRips(filtration; passes=:invalid)
+    @test_throws ArgumentError EdgeCollapsedRips(filtration; passes=0)
+
+    path = Float32[abs(u-v) for u in 1:84, v in 1:84]
+    low_degree = Rips{Int32}(path; threshold=1f0)
+    @test EdgeCollapsedRips(low_degree; passes=:auto).adj ==
+        EdgeCollapsedRips(low_degree; backend=:backward, passes=1).adj
+end

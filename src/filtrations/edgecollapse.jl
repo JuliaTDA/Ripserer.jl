@@ -1065,6 +1065,54 @@ function _prefer_compact_backward_ranks(n, edges, parallel=false)
     return entries <= (1 << 22)
 end
 
+struct _AdaptiveCollapse
+    reuse_dense_cofacets::Bool
+end
+
+function _restore_backward_keys!(ranks, adjacency, keys)
+    @inbounds for key in keys
+        u, v = _backward_edge_vertices(key)
+        _set_backward_edge_rank!(ranks, u, v, _backward_order_rank(ranks, key))
+        adjacency[_collapse_word(u), v] |= _collapse_bit(u)
+        adjacency[_collapse_word(v), u] |= _collapse_bit(v)
+    end
+    return nothing
+end
+
+function _adaptive_backward_passes!(policy, ranks, adjacency, frontier, common, future_words,
+                                    active, future, endpoints, verbose, arrival_cache, occupied)
+    n = size(adjacency, 2)
+    original_edges = length(endpoints)
+    # Very sparse graphs and large components use one sweep.
+    32 <= n <= 8192 && original_edges >= 8n || return nothing
+    edges = (sum(count_ones, adjacency) - n) ÷ 2
+    removed = original_edges - edges
+    edges >= 6n && removed * 24 >= edges || return nothing
+    keys = _surviving_backward_keys(endpoints, ranks)
+    pending = UInt64[]
+    lower = 64 <= n <= 2048 ?
+        cld(_packed_rips_adjacency_cutoff(n, policy.reuse_dense_cofacets), 2) : 0
+    for _ in 2:12
+        edges >= 6n && removed * 24 >= edges || break
+        sort!(keys)
+        changed = _backward_sweep!(ranks, adjacency, frontier, common, future_words,
+                                   active, future, keys, verbose, arrival_cache, occupied, pending)
+        changed || break
+        retained = length(pending)
+        if edges >= lower > retained
+            # Retain the previous graph when the new size would switch the
+            # reduction away from packed cofacets. The keys retain its grades.
+            _restore_backward_keys!(ranks, adjacency, keys)
+            break
+        end
+        removed = edges - retained
+        edges = retained
+        empty!(keys)
+        keys, pending = pending, keys
+    end
+    return nothing
+end
+
 function _backward_component(n, simplices, endpoints, verbose, passes, vertex_births, parallel::Bool=false)
     absent = typemax(Int32)
     max(n, length(simplices)) < absent ||
@@ -1117,7 +1165,10 @@ function _backward_component(n, simplices, endpoints, verbose, passes, vertex_bi
     initial_grades = length(simplices) >= (1 << 20) ? simplices : nothing
     changed = _backward_sweep!(ranks, adjacency, frontier, common, future_words, active, future,
                                endpoints, verbose, arrival_cache, occupied, nothing, initial_grades)
-    if changed && passes > 1
+    if changed && passes isa _AdaptiveCollapse
+        _adaptive_backward_passes!(passes, ranks, adjacency, frontier, common, future_words,
+                                   active, future, endpoints, verbose, arrival_cache, occupied)
+    elseif changed && passes isa Integer && passes > 1
         # Every shift uses an existing grade, so later sweeps can keep the same
         # ranks and neighborhoods. Restore the simplex order among new ties.
         if n > typemax(UInt16) || length(endpoints) < 256
@@ -1326,6 +1377,14 @@ Use `passes` to repeat a collapse until the specified limit or until the
 adjacency stops changing. The backward backend reuses its ranks and
 neighborhoods between passes.
 
+Use `passes=:auto` with `backend=:auto` or `backend=:backward` to select the
+number of backward sweeps from the surviving edges. This mode is intended for
+reductions in higher homological dimensions. It uses one sweep on sparse or
+large components and tries additional sweeps while the graph continues to shrink.
+A trial that crosses the packed cofacet density boundary retains the previous
+graph. Barcodes are exact, and additional sweeps can move simplex locations
+and change representatives.
+
 See the reference below for a description of the algorithm.
 
 # Constructors
@@ -1388,9 +1447,19 @@ struct EdgeCollapsedRips{I,T} <: AbstractRipsFiltration{I,T}
 end
 
 function EdgeCollapsedRips(
-    rips::Rips{I,T}; verbose=false, threshold=nothing, backend=:auto, passes::Integer=1
+    rips::Rips{I,T}; verbose=false, threshold=nothing, backend=:auto,
+    passes::Union{Integer,Symbol}=1,
 ) where {I,T}
-    passes >= 1 || throw(ArgumentError("collapse passes must be positive"))
+    if passes isa Symbol
+        passes === :auto || throw(ArgumentError("collapse passes must be a positive integer or :auto"))
+        backend in (:auto, :backward) ||
+            throw(ArgumentError("automatic passes require the backward backend"))
+        reuse_dense_cofacets = I <: Union{Int64,Int128} && isbitstype(T) && sizeof(T) <= 8
+        passes = _AdaptiveCollapse(reuse_dense_cofacets)
+        backend = :backward
+    else
+        passes >= 1 || throw(ArgumentError("collapse passes must be positive"))
+    end
     adj = _core_graph(rips; verbose, backend, passes)
     if backend !== :backward
         for _ in 2:passes
@@ -1407,7 +1476,7 @@ function EdgeCollapsedRips(rips::EdgeCollapsedRips{I}; verbose=false, threshold=
     return EdgeCollapsedRips{I}(rips; threshold=threshold)
 end
 function EdgeCollapsedRips{I}(
-    distances::Matrix{T}; verbose=false, backend=:auto, passes::Integer=1,
+    distances::Matrix{T}; verbose=false, backend=:auto, passes::Union{Integer,Symbol}=1,
     threshold=nothing, sparse=false,
 ) where {I,T}
     rips = if sparse
@@ -1420,7 +1489,7 @@ function EdgeCollapsedRips{I}(
     return EdgeCollapsedRips(rips; verbose, backend, passes)
 end
 function EdgeCollapsedRips{I}(
-    dist_or_points; verbose=false, backend=:auto, passes::Integer=1, kwargs...
+    dist_or_points; verbose=false, backend=:auto, passes::Union{Integer,Symbol}=1, kwargs...
 ) where {I}
     return EdgeCollapsedRips(Rips{I}(dist_or_points; kwargs...); verbose, backend, passes)
 end
