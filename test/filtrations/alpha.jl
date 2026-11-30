@@ -174,6 +174,18 @@ else
         end
     end
 
+    @testset "Adjacent Alpha facet indices" begin
+        PH = TDARipserer
+        for (I, top, step) in ((Int32, 35, 4), (Int64, 2_000, 37), (Int128, 2_000_000, 765)), n in 3:7
+            consecutive = ntuple(i -> I(n + 1 - i), n)
+            widely_spaced = ntuple(i -> I(top - step * i), n)
+            for vertices in (consecutive, widely_spaced)
+                expected = ntuple(i -> index(PH.TupleTools.deleteat(vertices, i)), n)
+                @test PH._alpha_facet_ids(vertices) === expected
+            end
+        end
+    end
+
     @testset "Cartesian Alpha grades keep the Qhull simplices" begin
         PH = TDARipserer
         for exponent in (-18, 0, 7), scales in (SA[1.0,1.0,1.0], SA[1.0,2.0,8.0], SA[4.0,8.0,1.0])

@@ -1456,8 +1456,29 @@ end
     return cell
 end
 
-@inline function _alpha_facet_ids(vertices::NTuple{N}) where {N}
+@inline function _alpha_facet_ids(vertices::NTuple{N,I}) where {N,I}
+    if N >= 5
+        terms = _alpha_facet_terms(Base.tail(vertices))
+        rank = one(I) + +(terms...)
+        return _alpha_adjacent_facet_ids(vertices, terms, rank)
+    end
     return ntuple(i -> index(TupleTools.deleteat(vertices, i)), Val(N))
+end
+
+@inline _alpha_facet_terms(::Tuple{}) = ()
+
+@inline function _alpha_facet_terms(vertices::NTuple{N,I}) where {N,I}
+    term = _binomial(first(vertices) - one(I), Val(N))
+    return (term, _alpha_facet_terms(Base.tail(vertices))...)
+end
+
+@inline _alpha_adjacent_facet_ids(::Tuple{I}, ::Tuple{}, rank::I) where {I} = (rank,)
+
+# Facets omitting consecutive vertices differ at only one position. Reuse the
+# term from the initial facet for the vertex that leaves that position.
+@inline function _alpha_adjacent_facet_ids(vertices::NTuple{N,I}, terms, rank::I) where {N,I}
+    increment = _binomial(vertices[1] - one(I), Val(N - 1)) - first(terms)
+    return (rank, _alpha_adjacent_facet_ids(Base.tail(vertices), Base.tail(terms), rank + increment)...)
 end
 
 @inline function _alpha_facet_ids(vertices::NTuple{3})
