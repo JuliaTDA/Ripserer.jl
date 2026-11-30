@@ -920,6 +920,19 @@ end
     end
 end
 
+@testset "Radix order of ranked cubical interval durations" begin
+    levels = [-floatmax(Float64), -1.0, 0.0, nextfloat(0.0), 0.5,
+              nextfloat(0.5), 1.0, floatmax(Float64)]
+    endpoints = [(3, 5), (3, 6), (1, 8), (2, 3), (5, 7), (3, 4), (3, 0), (3, 5)]
+    for n in (65535, 65536, 70001)
+        pairs = [NTuple{4,UInt32}((i, d, b, d)) for (i, (b, d)) in
+                 enumerate(Iterators.take(Iterators.cycle(endpoints), n))]
+        durations = [iszero(d) ? Inf : levels[d] - levels[b] for (_, _, b, d) in pairs]
+        order = PH._cubical_persistence_order(pairs, levels)
+        @test PH._cubical_persistence_index.(order) == sortperm(durations)
+    end
+end
+
 @testset "Exact cubical grade ranks" begin
     rng = MersenneTwister(163141)
     for T in (Float32, Float64), shape in ((64, 64, 128), (22, 21, 19), (5, 4, 3))

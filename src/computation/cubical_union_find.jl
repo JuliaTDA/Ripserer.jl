@@ -906,14 +906,31 @@ _cubical_forest_diagram(filtration, field, dim, intervals, levels) =
 _cubical_forest_diagram(filtration, field, dim, intervals, levels::_CubicalByteLevels) =
     _cubical_diagram(filtration, field, dim, intervals, levels)
 
-function _cubical_persistence_order(pairs, levels)
-    durations = Vector{Float64}(undef, length(pairs))
-    @inbounds for i in eachindex(pairs)
-        _, _, b, d = pairs[i]
-        durations[i] = iszero(d) ? Inf : Float64(levels[d]) - Float64(levels[b])
-    end
-    return sortperm(durations)
+struct _CubicalRankedDurations{P,L}
+    pairs::P
+    levels::L
 end
+
+@inline function Base.getindex(durations::_CubicalRankedDurations, i::Integer)
+    @inbounds begin
+        _, _, b, d = durations.pairs[i]
+        return iszero(d) ? Inf : Float64(durations.levels[d]) - Float64(durations.levels[b])
+    end
+end
+
+function _cubical_persistence_order(pairs, levels)
+    durations = _CubicalRankedDurations(pairs, levels)
+    ids = eachindex(pairs)
+    # Ranked pairs have positive lifetimes (or Inf). The stable radix passes
+    # preserve record order for equal lifetimes and use 32-bit offsets.
+    if 65536 <= length(pairs) < typemax(Int32)
+        return _ordered_cubical_float_words(ids, durations, Val(false), Val(false), Val(true))
+    end
+    return sortperm([durations[i] for i in ids])
+end
+
+@inline _cubical_persistence_index(i::Int) = i
+@inline _cubical_persistence_index(word::UInt64) = word % UInt32
 
 @inline function _cubical_volume_interval(birth_cell, death_cell, b, d, ::Type{T},
                                           ::Val{D}, ::Val{false}) where {D,T}
@@ -928,14 +945,14 @@ end
                T <: Union{Float32,Float64} && all(<=(1023), shape))
 end
 
-function _cubical_ranked_intervals(pairs, levels, shape, ::Type{T}, dim::Val{D}, packed::Val) where {T,D}
+function _cubical_ranked_intervals(pairs, levels, shape, ::Type{T}, dim::Val{D}, packed::Val,
+                                   order=_cubical_persistence_order(pairs, levels)) where {T,D}
     vertices = D == 0 ? CartesianIndices((shape .+ 1) .÷ 2) : nothing
     top = D == 2 ? CartesianIndices((shape .- 1) .÷ 2) : nothing
     cells = CartesianIndices(shape)
-    order = _cubical_persistence_order(pairs, levels)
     intervals = Vector{PersistenceInterval}(undef, length(order))
     @inbounds for i in eachindex(order)
-        b, d, birth_rank, death_rank = pairs[order[i]]
+        b, d, birth_rank, death_rank = pairs[_cubical_persistence_index(order[i])]
         birth_cell = D == 0 ? 2 * vertices[b] - oneunit(CartesianIndex{3}) : cells[b]
         death_cell = iszero(d) ? nothing : (D == 2 ? 2 * top[d] : cells[d])
         death_grade = iszero(d) ? nothing : levels[death_rank]
