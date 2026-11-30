@@ -60,3 +60,40 @@ end
     @test TDARipserer._integral_columns(1, [Dict(1 => big(2))]; smith=true) ==
           (1, BigInt[2])
 end
+
+@testset "Signed chain identities before Smith reduction" begin
+    hex = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
+    clouds = [
+        hex,
+        [hex; [(8, 3)]],
+        [(-147, 41), (-138, -48), (-70, -119), (-68, 125), (20, -148),
+         (39, 154), (106, -83), (110, 97), (160, 11)],
+    ]
+    nonzero_relations = 0
+    for cloud in clouds
+        sites, scale = TDARipserer._planar_lattice(cloud)
+        ranks, grades, ties = TDARipserer._planar_grades(sites)
+        for (grade, value) in enumerate(grades)
+            edges_left, d2, d3 = TDARipserer._h2_integral_chains(sites, ranks, ties, grade)
+            nonzero_relations += length(d3)
+            for column in d3
+                product = zeros(BigInt, edges_left)
+                for (triangle, coefficient) in column, (edge, weight) in d2[triangle]
+                    product[edge] += coefficient * weight
+                end
+                @test all(iszero, product)
+            end
+            graph = TDARipserer._planar_closed_graph(cloud, value // scale^2)
+            edges = TDARipserer._moore_extend(graph, [(i,) for i in eachindex(cloud)])
+            triangles = TDARipserer._moore_extend(graph, edges)
+            tetrahedra = TDARipserer._moore_extend(graph, triangles)
+            cancelled_edges = length(edges) - edges_left
+            cancelled_tetrahedra = length(triangles) - cancelled_edges - length(d2)
+            @test first(TDARipserer._integral_boundary(edges, triangles)) ==
+                  cancelled_edges + first(TDARipserer._integral_columns(edges_left, d2))
+            @test first(TDARipserer._integral_boundary(triangles, tetrahedra)) ==
+                  cancelled_tetrahedra + first(TDARipserer._integral_columns(length(d2), d3))
+        end
+    end
+    @test nonzero_relations > 0
+end

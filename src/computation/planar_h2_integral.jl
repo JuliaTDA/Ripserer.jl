@@ -2,10 +2,8 @@
 # tree identities below use the vertex order given by their arguments.
 @inline _h2_triangle_sign(a, b, c) = isodd((a > b) + (a > c) + (b > c)) ? -1 : 1
 
-function _h2_add_triangle!(target, columns, a, b, c, factor)
-    source = get(columns, TupleTools.sort((a, b, c)), nothing)
+function _h2_add_signed!(target, source, sign)
     isnothing(source) && return target
-    sign = factor * _h2_triangle_sign(a, b, c)
     for (row, coeff) in source
         value = get(target, row, 0) + sign * coeff
         if iszero(value)
@@ -15,6 +13,15 @@ function _h2_add_triangle!(target, columns, a, b, c, factor)
         end
     end
     return target
+end
+
+function _h2_add_triangle!(target, columns, a, b, c, factor)
+    source = get(columns, TupleTools.sort((a, b, c)), nothing)
+    return _h2_add_signed!(target, source, factor * _h2_triangle_sign(a, b, c))
+end
+
+function _h2_add_edge!(target, columns, a, b, factor)
+    return _h2_add_signed!(target, columns[minmax(a, b)], a < b ? factor : -factor)
 end
 
 function _h2_signed_star!(columns, side, a, b, root, root_value)
@@ -34,25 +41,37 @@ function _h2_signed_star!(columns, side, a, b, root, root_value)
     end
 end
 
-function _h2_integral_at_grade(points, ranks, ties, last_grade)
+function _h2_integral_chains(points, ranks, ties, last_grade)
     columns = Dict{NTuple{3,Int},Dict{Int,BigInt}}()
     relations = Dict{Int,BigInt}[]
-    row_count = 0
-    cycles = 0
-    _h2_visit_links!(points, ranks, ties, last_grade) do a, b, grade, event, fine, upper, lower, reps
+    edges = Dict{Tuple{Int,Int},Dict{Int,BigInt}}()
+    triangle_boundaries = Dict{Int,BigInt}[]
+    edge_count = 0
+    _h2_visit_links!(points, ranks, ties, last_grade; empty_links=true) do a, b, grade, event, fine, upper, lower, reps
+        if isempty(upper)
+            edge_count += 1
+            edges[(a, b)] = Dict(edge_count => big(1))
+            return
+        end
         root = isempty(reps) ? first(upper) : first(reps)[1]
+        # Cancelling the first triangle sets [a,b] = [a,root] - [b,root].
+        edge = Dict{Int,BigInt}()
+        _h2_add_edge!(edge, edges, a, root, 1)
+        _h2_add_edge!(edge, edges, b, root, -1)
+        edges[(a, b)] = edge
         root_value = Dict{Int,BigInt}()
         _h2_signed_star!(columns, upper, a, b, root, root_value)
         isempty(lower) && return
         if isempty(reps)
-            # The second component leaves a row. A six-site witness detects
-            # whether its boundary on the remaining edges is already spanned.
-            row_count += 1
-            if !isnothing(_h2_birth_support(fine, a, b, event, upper, lower))
-                cycles += 1
-            end
-            root_value[row_count] = 1
-            _h2_signed_star!(columns, lower, a, b, first(lower), root_value)
+            # The second root leaves a triangle with signed boundary
+            # [b,bottom] - [a,bottom] + [a,b] in earlier edge coordinates.
+            bottom = first(lower)
+            boundary = copy(edge)
+            _h2_add_edge!(boundary, edges, b, bottom, 1)
+            _h2_add_edge!(boundary, edges, a, bottom, -1)
+            push!(triangle_boundaries, boundary)
+            root_value[length(triangle_boundaries)] = 1
+            _h2_signed_star!(columns, lower, a, b, bottom, root_value)
             return
         end
         _, bottom = first(reps)
@@ -69,8 +88,7 @@ function _h2_integral_at_grade(points, ranks, ties, last_grade)
             isempty(column) || push!(relations, column)
         end
     end
-    rank, orders = _integral_columns(row_count, relations; smith=true)
-    return (betti=cycles - rank, torsion_orders=orders)
+    return edge_count, triangle_boundaries, relations
 end
 
 """
@@ -84,8 +102,8 @@ cyclic summand of order `d`. The result combines all connected components.
 Supply finite integer, rational, or floating-point coordinates and a finite
 nonnegative squared cutoff. Comparisons use the exact supplied values.
 Coincident locations are coalesced. The signed edge-link algorithm cancels
-triangle and tetrahedron pairs and reduces the remaining integral relations
-in Smith normal form. All edges tied at the cutoff are included.
+edge–triangle and triangle–tetrahedron pairs. It takes the rank of the
+remaining triangle boundary and the Smith factors of the tetrahedron boundary. All edges tied at the cutoff are included.
 
 # Examples
 
@@ -108,5 +126,8 @@ function planar_h2_integral(input::AbstractVector; squared_cutoff)
     last_grade = searchsortedlast(values, Rational{BigInt}(squared_cutoff) * scale^2)
     iszero(last_grade) && return trivial
     any(col -> maximum(col) <= last_grade, eachcol(ranks)) && return trivial
-    return _h2_integral_at_grade(points, ranks, ties, last_grade)
+    edge_count, triangles, relations = _h2_integral_chains(points, ranks, ties, last_grade)
+    rank2, _ = _integral_columns(edge_count, triangles)
+    rank3, orders = _integral_columns(length(triangles), relations; smith=true)
+    return (betti=length(triangles) - rank2 - rank3, torsion_orders=orders)
 end

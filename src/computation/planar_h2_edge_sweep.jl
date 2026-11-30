@@ -106,9 +106,9 @@ function _h2_reduce_relation!(basis, grades, result, column, grade)
     end
 end
 
-# Traverse nonempty edge links only, closing every fine event up to the
-# requested original grade. The buffers belong to the traversal.
-function _h2_visit_links!(visit, points, ranks, ties, last_grade)
+# Close every fine event up to the requested original grade. Empty links
+# have only a degree-one generator. The buffers belong to the traversal.
+function _h2_visit_links!(visit, points, ranks, ties, last_grade; empty_links=false)
     edges, fine, shift = _h2_edge_refinement(points, ranks, ties)
     upper, lower, queue = Int[], Int[], Int[]
     seen = falses(length(points))
@@ -118,7 +118,13 @@ function _h2_visit_links!(visit, points, ranks, ties, last_grade)
         grade > last_grade && break
         _h2_edge_lens!(upper, lower, a, b, event, points, fine, shift)
         if isempty(upper)
-            isempty(lower) && continue
+            if isempty(lower)
+                if empty_links
+                    empty!(reps)
+                    visit(a, b, grade, event, fine, upper, lower, reps)
+                end
+                continue
+            end
             upper, lower = lower, upper
         end
         _h2_edge_crossings!(reps, upper, lower, fine, event, seen, queue)
