@@ -255,7 +255,7 @@ else
         @test direct.points == points
         @test length(direct.dicts[4]) == 6 * prod(shape .- 1)
 
-        function face_grade(vertices)
+        function face_grade(points, vertices)
             corners = points[SVector(vertices)]
             extent = reduce((a, b) -> max.(a, b), corners) -
                      reduce((a, b) -> min.(a, b), corners)
@@ -263,7 +263,7 @@ else
         end
         for dimension in 1:3
             @test all(direct.dicts[dimension + 1]) do (id, grade)
-                grade == face_grade(TDARipserer._vertices(id, Val(dimension + 1)))
+                grade == face_grade(points, TDARipserer._vertices(id, Val(dimension + 1)))
             end
         end
         endpoints(diagrams) = [sort!([(birth(bar), death(bar)) for bar in diagram])
@@ -283,7 +283,37 @@ else
         @test_throws ArgumentError Alpha(vcat(points[1:end-1], [points[1]]); triangulation=:cartesian)
         @test_throws ArgumentError Alpha([SA[p[1], p[2]] for p in points]; triangulation=:cartesian)
         stretched = [p .* SA[1.5, 1.0, 1.0] for p in points]
-        @test_throws ArgumentError Alpha(stretched; triangulation=:cartesian)
+        rectilinear = [SA[x, y, z] for x in (-0.5, 0.125, 0.375, 1.0)
+                       for y in (-2.0, -0.25, 0.0, 1.25) for z in (0.25, 1.125, 2.75)]
+        shuffle!(MersenneTwister(814262), rectilinear)
+        for cloud in (stretched, rectilinear)
+            grid = Alpha(cloud; threshold=Inf, triangulation=:cartesian)
+            @test grid.points == cloud
+            @test TDARipserer._alpha_dyadic_grid(cloud) === nothing
+            for dimension in 1:3
+                @test all(grid.dicts[dimension + 1]) do (id, grade)
+                    grade == face_grade(cloud, TDARipserer._vertices(id, Val(dimension + 1)))
+                end
+            end
+            by_dimension = endpoints(ripserer(grid; cutoff=1e-10, dim_max=2))
+            reference = endpoints(ripserer(Alpha, cloud; threshold=Inf, cutoff=1e-10, dim_max=2))
+            for (actual, expected) in zip(by_dimension, reference)
+                @test length(actual) == length(expected)
+                @test all(zip(actual, expected)) do (a, b)
+                    isapprox(a[1], b[1]; atol=1e-12) && isapprox(a[2], b[2]; atol=1e-12)
+                end
+            end
+        end
+
+        for step in (0x1p-600, 0x1p600)
+            cloud = [step * SA[x, y, z] for x in 0:1 for y in 0:1 for z in 0:1]
+            grid = Alpha(cloud; threshold=Inf, triangulation=:cartesian)
+            @test extrema(values(grid.dicts[2])) == (step, hypot(step, step, step))
+            @test all(==(hypot(step, step, step)), values(grid.dicts[4]))
+        end
+        overflow = [SA[x, y, z] for x in (-floatmax(Float64), floatmax(Float64))
+                    for y in 0.0:1.0 for z in 0.0:1.0]
+        @test_throws ArgumentError Alpha(overflow; threshold=Inf, triangulation=:cartesian)
     end
 
     @testset "Planar sites in three-dimensional coordinates" begin

@@ -349,8 +349,9 @@ function _alpha_cartesian_grid(points::Vector{SVector{D,T}}) where {D,T}
     end
     shape = map(length, axes)
     prod(shape) == n || return nothing
-    codes = map(axes) do axis
-        Dict(value => i for (i, value) in enumerate(sort!(collect(axis))))
+    coordinates = map(axis -> sort!(collect(axis)), axes)
+    codes = map(coordinates) do axis
+        Dict(value => i for (i, value) in enumerate(axis))
     end
     ranks = Vector{SVector{D,Int}}(undef, n)
     occupied = falses(n)
@@ -363,7 +364,7 @@ function _alpha_cartesian_grid(points::Vector{SVector{D,T}}) where {D,T}
         occupied[slot] = true
         ranks[i] = SVector(rank)
     end
-    return ranks, shape
+    return ranks, shape, coordinates
 end
 
 function _alpha_cartesian_ranks(points)
@@ -432,16 +433,9 @@ end
     return nothing
 end
 
-function _alpha_dyadic_grid(points)
-    grid = _alpha_cartesian_grid(points)
-    grid === nothing && return nothing
-    ranks, shape = grid
-    all(>(1), shape) || return nothing
-    lo = hi = first(points)
-    @inbounds for point in points
-        lo = min.(lo, point)
-        hi = max.(hi, point)
-    end
+function _alpha_dyadic_steps(coordinates, shape)
+    lo = SVector(map(first, coordinates))
+    hi = SVector(map(last, coordinates))
     steps = (hi - lo) ./ (SVector(shape) .- 1)
     finest, coarsest = extrema(steps)
     # Keep local differences, circumcenters and the old exact predicate
@@ -451,9 +445,19 @@ function _alpha_dyadic_grid(points)
     maximum(abs, lo) <= 0x1p18 && maximum(abs, hi) <= 0x1p18 || return nothing
     all(isinteger, lo / finest) && maximum(abs, hi / finest) <= 0x1p17 &&
         maximum(abs, lo / finest) <= 0x1p17 || return nothing
-    @inbounds for i in eachindex(points)
-        points[i] == lo + steps .* (ranks[i] .- 1) || return nothing
+    @inbounds for d in eachindex(coordinates), i in eachindex(coordinates[d])
+        coordinates[d][i] == lo[d] + steps[d] * (i - 1) || return nothing
     end
+    return steps
+end
+
+function _alpha_dyadic_grid(points)
+    grid = _alpha_cartesian_grid(points)
+    grid === nothing && return nothing
+    ranks, shape, coordinates = grid
+    all(>(1), shape) || return nothing
+    steps = _alpha_dyadic_steps(coordinates, shape)
+    steps === nothing && return nothing
     return ranks, steps, shape
 end
 
@@ -516,17 +520,42 @@ const _ALPHA_GRID_PATHS = ((1, 3), (1, 5), (2, 3), (2, 6), (4, 5), (4, 6))
 
 @inline _alpha_grid_id(ids) = index(TupleTools.sort(ids; rev=true))
 
+@inline _alpha_grid_diameter(diameters::NTuple{8,Float64}, site, mask) = diameters[mask + 1]
+
+@inline function _alpha_grid_diameter(gaps::NTuple{3,Vector{Float64}}, site, mask)
+    edges = SVector(ntuple(Val(3)) do d
+        @inbounds return isodd(mask >>> (d - 1)) ? gaps[d][site[d]] : 0.0
+    end)
+    squared = sum(abs2, edges)
+    return floatmin(Float64) <= squared < Inf ? sqrt(squared) : hypot(edges...)
+end
+
+function _alpha_rectilinear_gaps(coordinates)
+    all(axis -> all(isfinite, axis), coordinates) ||
+        throw(ArgumentError("cartesian Alpha requires finite grid coordinates"))
+    gaps = map(diff, coordinates)
+    isfinite(hypot(map(maximum, gaps)...)) ||
+        throw(ArgumentError("cartesian Alpha cell diameters must be finite"))
+    return gaps
+end
+
 function _alpha_grid_simplices(points::Vector{SVector{3,Float64}}, ::Type{I}) where {I}
-    grid = _alpha_dyadic_grid(points)
-    grid === nothing && throw(ArgumentError("cartesian Alpha requires a complete 3D dyadic grid"))
-    ranks, steps, shape = grid
-    n = length(points)
+    grid = _alpha_cartesian_grid(points)
+    grid === nothing && throw(ArgumentError("cartesian Alpha requires a complete 3D grid"))
+    ranks, shape, coordinates = grid
+    all(>(1), shape) || throw(ArgumentError("cartesian Alpha requires two or more coordinates per axis"))
+    steps = _alpha_dyadic_steps(coordinates, shape)
+    diameters = steps === nothing ? _alpha_rectilinear_gaps(coordinates) : _alpha_grid_diameters(steps)
+    return _alpha_grid_simplices(ranks, shape, diameters, I)
+end
+
+function _alpha_grid_simplices(ranks, shape, diameters, ::Type{I}) where {I}
+    n = length(ranks)
     index_overflow_check(ntuple(i -> I(n - i + 1), Val(4)))
     sites = Array{I,3}(undef, shape)
-    @inbounds for i in eachindex(points)
+    @inbounds for i in eachindex(ranks)
         sites[ranks[i]...] = I(i)
     end
-    diameters = _alpha_grid_diameters(steps)
     dicts = [Dict{I,Float64}() for _ in 1:4]
     vertices, edges, triangles, tetrahedra = dicts
     sizehint!(vertices, n)
@@ -536,7 +565,8 @@ function _alpha_grid_simplices(points::Vector{SVector{3,Float64}}, ::Type{I}) wh
 
     # Every simplex in the Freudenthal triangulation is a chain of corners.
     # Its minimum corner and the axes varied by its maximum corner determine
-    # a unique grid face. The diameter is the diagonal of that face.
+    # a unique grid face. The sphere with that diagonal as its diameter is
+    # empty because no other coordinate level lies between adjacent levels.
     offsets = ntuple(Val(8)) do i
         mask = i - 1
         CartesianIndex(mask & 1, (mask >> 1) & 1, mask >> 2)
@@ -547,17 +577,16 @@ function _alpha_grid_simplices(points::Vector{SVector{3,Float64}}, ::Type{I}) wh
     sizehint!(tetrahedra, 6counts[8])
     @inbounds for mask in 1:7
         delta = offsets[mask + 1]
-        grade = diameters[mask + 1]
         for site in CartesianIndices(shape .- Tuple(delta))
             endpoints = (sites[site], sites[site + delta])
-            edges[_alpha_grid_id(endpoints)] = grade
+            edges[_alpha_grid_id(endpoints)] = _alpha_grid_diameter(diameters, site, mask)
         end
     end
     @inbounds for (mask, middle) in zip((3, 5, 6, 7), _ALPHA_GRID_TRIANGLES)
         delta = offsets[mask + 1]
-        grade = diameters[mask + 1]
         for site in CartesianIndices(shape .- Tuple(delta))
             a, b = sites[site], sites[site + delta]
+            grade = _alpha_grid_diameter(diameters, site, mask)
             for mid in middle
                 triangles[_alpha_grid_id((a, sites[site + offsets[mid + 1]], b))] = grade
             end
@@ -565,16 +594,17 @@ function _alpha_grid_simplices(points::Vector{SVector{3,Float64}}, ::Type{I}) wh
     end
     @inbounds for site in CartesianIndices(shape .- 1)
         a, b = sites[site], sites[site + offsets[8]]
+        grade = _alpha_grid_diameter(diameters, site, 7)
         for (first, second) in _ALPHA_GRID_PATHS
             c, d = sites[site + offsets[first + 1]], sites[site + offsets[second + 1]]
-            tetrahedra[_alpha_grid_id((a, c, d, b))] = diameters[8]
+            tetrahedra[_alpha_grid_id((a, c, d, b))] = grade
         end
     end
     return dicts
 end
 
 _alpha_grid_simplices(_, _) =
-    throw(ArgumentError("cartesian Alpha requires a complete 3D dyadic grid"))
+    throw(ArgumentError("cartesian Alpha requires a complete 3D grid"))
 
 
 function _alpha_fused_grades!(
@@ -860,10 +890,9 @@ may take a long time.
 * `Alpha(points; threshold, verbose, triangulation=:qhull)`: `points` should be a vector of
   `Tuple`s, `SVector`s or similar. For a complete, axis-aligned 3D grid, pass
   `triangulation=:cartesian` to build its Freudenthal triangulation directly. This requires
-  at least two distinct coordinates per axis, complete occupancy, and power-of-two
-  spacings with a largest-to-smallest ratio of at most eight. The coordinates must pass
-  the dyadic grid check. The two triangulations can give different simplex locations
-  and cycle representatives for the same intervals.
+  at least two distinct finite coordinates per axis, complete occupancy, and finite
+  cell diameters. Spacing may vary along and between axes. The two triangulations can
+  give different simplex locations and cycle representatives for the same intervals.
 * `Alpha{I}(args...)`: `I` sets the size of integer used to represent simplices. Try using
   `I=Int128` if construction complains about overflow.
 
