@@ -11,8 +11,7 @@ end
 
 const _TerminalRipsPairs = Union{_RipsApparentPairs,_SparseRipsApparentPairs}
 
-function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, parallel) where {I,T}
-    parallel && return nothing
+function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, _) where {I,T}
     n = nv(rips)
     neighbors = zeros(UInt64, cld(n, 64), n)
     @inbounds for v in 1:n, w in (v + 1):n

@@ -83,8 +83,8 @@ diagram, and the last is the (`dim_max`)-dimensional diagram.
     Reduce disconnected components of an edge-collapsed graph independently,
     retaining global simplex IDs. When reducing a whole graph, discover
     apparent pairs in H₂ and above across Julia threads before serial pivot
-    reduction. The packed terminal path can discover its own apparent pairs
-    for a sufficiently dense sparse graph.
+    reduction. The packed terminal path discovers its own apparent pairs on
+    dense Rips matrices and sufficiently dense sparse graphs.
     Requires a nonnegative cutoff and no representatives in H₂ or above.
     Use `alg=:cohomology` for the default reduction.
 

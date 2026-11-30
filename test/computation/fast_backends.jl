@@ -1430,3 +1430,21 @@ end
         end
     end
 end
+
+
+@testset "Parallel cohomology reuses packed terminal pairs on dense Rips" begin
+    n = 38
+    data = zeros(Float32, n, n)
+    for u in 1:(n - 1), v in (u + 1):n
+        data[u, v] = data[v, u] = 1 + mod(u + 2v, 5)
+    end
+    filtration = Rips{Int32}(data; threshold=4f0)
+    @test PH._terminal_rips_pairs(filtration, true) isa PH._RipsApparentPairs
+    for dim_max in (2, 3)
+        baseline = ripserer(filtration; dim_max, reps=0:1)
+        parallel = ripserer(filtration; dim_max, reps=0:1, alg=:parallel_cohomology)
+        @test _simplex_signature.(parallel) == _simplex_signature.(baseline)
+        @test map(d -> representative.(d), parallel[1:2]) ==
+            map(d -> representative.(d), baseline[1:2])
+    end
+end
