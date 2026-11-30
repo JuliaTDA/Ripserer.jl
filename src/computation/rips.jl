@@ -37,8 +37,24 @@ function _terminal_rips_pairs(rips::Rips{I,T,<:Matrix}, _) where {I,T}
     return _RipsApparentPairs(rips, neighbors)
 end
 
+function _packed_rips_from_csc(rips::Rips, adj::SparseMatrixCSC)
+    n = size(adj, 1)
+    rows, weights = rowvals(adj), nonzeros(adj)
+    neighbors = zeros(UInt64, cld(n, 64), n)
+    @inbounds for v in 1:n, i in nzrange(adj, v)
+        u, grade = rows[i], weights[i]
+        if u > v && !iszero(grade) && !(grade > threshold(rips))
+            neighbors[_collapse_word(u), v] |= _collapse_bit(u)
+            neighbors[_collapse_word(v), u] |= _collapse_bit(v)
+        end
+    end
+    return _RipsApparentPairs(rips, neighbors)
+end
+
 function _packed_rips_adjacency_cutoff(n, reuse_dense_cofacets)
-    word_weight = reuse_dense_cofacets && n <= 1024 ? 4 : 8
+    # Building the bitsets from stored edges lowers the setup cost for
+    # collapsed graphs that reuse the index across dimensions.
+    word_weight = reuse_dense_cofacets && n <= 1024 ? 2 : 8
     return n * (word_weight * cld(n, 64) + 1)
 end
 
@@ -55,7 +71,11 @@ function _terminal_rips_pairs(
     reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips
     if n <= 2048 && nnz(adj) >= _packed_rips_adjacency_cutoff(n, reusable)
         grades = Matrix(adj)
-        return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
+        dense = Rips{I,T,typeof(grades)}(grades, threshold(rips))
+        if reusable && n <= 1024
+            return _packed_rips_from_csc(dense, adj)
+        end
+        return _terminal_rips_pairs(dense, false)
     end
     return nnz(adj) >= 32n ? _SparseRipsApparentPairs(rips) : nothing
 end

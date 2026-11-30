@@ -1380,12 +1380,12 @@ end
 
 
 @testset "Sparse terminal apparent pairs retain ordered locations" begin
-    n = 257
+    n = 1024
     D = zeros(Float32, n, n)
     for u in 1:(n - 1)
         D[u, u] = -mod(u, 3)
         for v in (u + 1):n
-            min(v - u, n + u - v) <= 18 || continue
+            min(v - u, n + u - v) <= 16 || continue
             D[u, v] = D[v, u] = 1 + mod(u + 2v, 4)
         end
     end
@@ -1455,7 +1455,7 @@ end
     for u in 1:n
         data[u, u] = -mod(u, 3)
         for v in (u + 1):n
-            min(v - u, n + u - v) <= 6 || continue
+            min(v - u, n + u - v) <= 4 || continue
             data[u, v] = data[v, u] = 1 + mod(u + 2v, 4)
         end
     end
@@ -1468,6 +1468,11 @@ end
             @test isnothing(pairs)
         else
             @test pairs isa PH._RipsApparentPairs
+            # Exercise CSC construction with stored grades above the cutoff.
+            grades = Matrix(reference.adj)
+            lower = Rips{I,Float32,typeof(grades)}(grades, 3f0)
+            @test PH._packed_rips_from_csc(lower, reference.adj).neighbors ==
+                PH._terminal_rips_pairs(lower, false).neighbors
             context = PH._rips_coboundary_index(pairs)
             cells = PH.edges(reference)
             signature(s) = (index(s), birth(s), sign(s))
