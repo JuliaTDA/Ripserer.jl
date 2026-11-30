@@ -998,9 +998,16 @@ function _cubical_2d_diagrams(filtration, cutoff, field, dim_max, cubemap)
     else
         nothing
     end
-    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap, Val(true), workspace)
-    result = [_cubical_image_diagram(filtration, field, Val(0), h0, workspace),
-              _cubical_image_diagram(filtration, field, Val(1), h1, workspace)]
+    h0, h1, keys = _cubical_lower_stars(filtration, cutoff, cubemap, Val(true), workspace)
+    ranks = if keys isa _CubicalPackedKeys{true} &&
+            eltype(data) <: Union{Float32,Float64} && h0 isa Vector{<:_CubicalImagePair} &&
+            max(length(h0), length(h1)) >= 65536
+        _cubical_normalized_duration_ranks(eltype(data))
+    else
+        nothing
+    end
+    result = [_cubical_image_diagram(filtration, field, Val(0), h0, workspace, ranks),
+              _cubical_image_diagram(filtration, field, Val(1), h1, workspace, ranks)]
     for d in 2:dim_max
         push!(result, _backend_diagram(filtration, field, d, PersistenceInterval[]))
     end

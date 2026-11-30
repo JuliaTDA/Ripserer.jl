@@ -373,6 +373,31 @@ end
     @test Tuple.(result[1]) == [(0.0, 255.0), (0.0, Inf)]
 end
 
+@testset "Normalized cubical durations preserve exact ties" begin
+    for T in (Float32, Float64)
+        data = reshape(T[code / 255 for code in 0:255], 16, 16)
+        data[1] = -zero(T)
+        ranks = PH._cubical_normalized_duration_ranks(T)
+        @test ranks === PH._cubical_normalized_duration_ranks(T)
+        durations = Float64[]
+        slots = Int[]
+        for d in 2:256, b in 1:d-1
+            pair = PH._CubicalImagePair((UInt64(b) << 33) | UInt64(4), data[d])
+            push!(durations, Float64(data[d]) - Float64(data[b]))
+            push!(slots, PH._cubical_normalized_duration_slot(ranks, data, pair))
+        end
+        @test slots == ranks.slots
+        order = sortperm(durations)
+        @test sortperm(slots) == order
+        @test all(2:length(order)) do i
+            b, d = order[i - 1], order[i]
+            return (slots[b] == slots[d]) == (durations[b] == durations[d])
+        end
+        essential = PH._CubicalImagePair(UInt64(1) << 33, data[1])
+        @test PH._cubical_normalized_duration_slot(ranks, data, essential) == maximum(slots) + 1
+    end
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)

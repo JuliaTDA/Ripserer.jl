@@ -784,13 +784,14 @@ function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtrati
             h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
             h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
         end
-        return h0, h1
+        return h0, h1, keys
     finally
         scratch === nothing || _release_cubical_image_scratch(scratch)
     end
 end
 
-function _cubical_image_diagram(filtration, field, ::Val{D}, intervals, workspace=nothing) where {D}
+function _cubical_image_diagram(filtration, field, ::Val{D}, intervals, workspace=nothing,
+                                duration_ranks=nothing) where {D}
     return _cubical_diagram(filtration, field, D, intervals)
 end
 
@@ -835,28 +836,89 @@ end
     return Int(pair.death_grade) - Int(@inbounds data[_image_birth_cell(pair)])
 end
 
-function _cubical_image_intervals(data::Matrix{UInt8}, pairs::Vector{_CubicalImagePair{UInt8}},
-                                  dimension, packed::Val, workspace=nothing)
+function _cubical_bucket_image_intervals(data, pairs, dimension, packed, slot_for, levels)
     grid = CartesianIndices(data)
     intervals = Vector{PersistenceInterval}(undef, length(pairs))
-    positions = zeros(Int32, 256)
+    positions = zeros(Int32, levels)
     @inbounds for pair in pairs
-        positions[_cubical_byte_duration_slot(data, pair)] += 1
+        positions[slot_for(data, pair)] += 1
     end
     _cubical_bucket_starts!(positions, eachindex(positions))
     @inbounds for pair in pairs
-        slot = _cubical_byte_duration_slot(data, pair)
+        slot = slot_for(data, pair)
         intervals[positions[slot]] = _image_interval(data, grid, pair, dimension, packed)
         positions[slot] += 1
     end
     return intervals
 end
 
+_cubical_image_intervals(data::Matrix{UInt8}, pairs::Vector{_CubicalImagePair{UInt8}},
+                          dimension, packed::Val, workspace=nothing) =
+    _cubical_bucket_image_intervals(data, pairs, dimension, packed, _cubical_byte_duration_slot, 256)
+
+struct _CubicalNormalizedDurationRanks
+    slots::Vector{UInt16}
+    essential::Int
+end
+
+function _build_cubical_normalized_duration_ranks(::Type{T}) where {T}
+    # Each normalized grade has the same rounded value used by the interval.
+    # Distinct pairs of byte codes can share the same Float64 duration.
+    levels = Float64[Float64(T(code / 255)) for code in 0:255]
+    durations = Vector{Float64}(undef, 255 * 256 ÷ 2)
+    i = 0
+    @inbounds for death in 2:256, birth in 1:death-1
+        i += 1
+        durations[i] = levels[death] - levels[birth]
+    end
+    slots = Vector{UInt16}(undef, length(durations))
+    previous = 0.0
+    rank = 0
+    @inbounds for i in sortperm(durations)
+        duration = durations[i]
+        rank += duration != previous
+        slots[i] = rank
+        previous = duration
+    end
+    return _CubicalNormalizedDurationRanks(slots, rank + 1)
+end
+
+const _cubical_duration_ranks32 = Ref{Union{Nothing,_CubicalNormalizedDurationRanks}}(nothing)
+const _cubical_duration_ranks64 = Ref{Union{Nothing,_CubicalNormalizedDurationRanks}}(nothing)
+const _cubical_duration_ranks_lock = ReentrantLock()
+
+function _cubical_normalized_duration_ranks(::Type{T}) where {T<:Union{Float32,Float64}}
+    storage = T === Float32 ? _cubical_duration_ranks32 : _cubical_duration_ranks64
+    return lock(_cubical_duration_ranks_lock) do
+        ranks = storage[]
+        ranks !== nothing && return ranks
+        ranks = _build_cubical_normalized_duration_ranks(T)
+        storage[] = ranks
+        return ranks
+    end
+end
+
+@inline function _cubical_normalized_duration_slot(ranks::_CubicalNormalizedDurationRanks, data, pair)
+    iszero(_image_death_cell(pair)) && return ranks.essential
+    birth = _cubical_normalized_byte_code(@inbounds data[_image_birth_cell(pair)])
+    death = _cubical_normalized_byte_code(pair.death_grade)
+    # All smaller death codes occupy the preceding triangular rows.
+    preceding = (death * (death - UInt32(1))) >>> 1
+    code = preceding + birth + UInt32(1)
+    return @inbounds Int(ranks.slots[code])
+end
+
 function _cubical_image_diagram(filtration, field, dimension::Val{D},
-                                pairs::Vector{<:_CubicalImagePair}, workspace=nothing) where {D}
+                                pairs::Vector{<:_CubicalImagePair}, workspace=nothing,
+                                duration_ranks=nothing) where {D}
     data = filtration.data
     packed = Val(_cubical_can_pack_image_locations(data))
-    intervals = _cubical_image_intervals(data, pairs, dimension, packed, workspace)
+    intervals = if duration_ranks === nothing
+        _cubical_image_intervals(data, pairs, dimension, packed, workspace)
+    else
+        slot_for = Base.Fix1(_cubical_normalized_duration_slot, duration_ranks)
+        _cubical_bucket_image_intervals(data, pairs, dimension, packed, slot_for, duration_ranks.essential)
+    end
     return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),
                               dim=D, field, filtration)
 end
