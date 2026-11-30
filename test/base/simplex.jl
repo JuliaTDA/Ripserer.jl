@@ -66,6 +66,20 @@ TDARipserer.simplex_type(::Type{FakeFiltrationWithThreshold}, D) = Simplex{D,Int
         @test index(_vertices(rank, Val(4))) === rank
     end
 
+    @testset "Int128 tetrahedra with wide indices" begin
+        for n in (121_977, 121_978, 196_608, 1_000_000), offset in (-1, 0, 1)
+            rank = Int128(binomial(BigInt(n), 4) + offset + 1)
+            decoded = _vertices(rank, Val(4))
+            @test decoded == _vertices(BigInt(rank), Val(4))
+            @test index(decoded) === rank
+        end
+        limit = TDARipserer._WIDE_SIMPLEX_ROOT_LIMIT
+        for rank in (limit - 1, limit, limit + 1)
+            @test TDARipserer._first_vertex(rank, Val(4)) ==
+                  TDARipserer._first_vertex(BigInt(rank), Val(4))
+        end
+    end
+
     @testset "_vertices" begin
         for i in 1:3:10, N in 1:5
             @test index(_vertices(i, Val(N))) == i

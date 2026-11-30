@@ -166,6 +166,17 @@ else
         end
     end
 
+    @testset "Alpha triangle order refines tied grade prefixes" begin
+        grades = (-Inf, -1.0, -0.0, 0.0, nextfloat(0.0), 0.5, nextfloat(0.5), Inf)
+        for I in (Int, Int128)
+            offset = I === Int128 ? I(1) << 80 : zero(I)
+            triangles = [Simplex{2,Float64,I}(offset + I(i), grades[mod1(i, length(grades))])
+                         for i in 1:32_768]
+            shuffle!(MersenneTwister(18183), triangles)
+            @test TDARipserer._alpha_triangle_order(triangles) == sortperm(triangles)
+        end
+    end
+
     @testset "Indexed Alpha cofacets and terminal dual pairing" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 1.0z] for x in 1:23 for y in 1:23 for z in 1:16]

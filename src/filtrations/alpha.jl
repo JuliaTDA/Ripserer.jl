@@ -980,6 +980,40 @@ function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Uni
     return isnothing(incidence) ? default : incidence
 end
 
+function _alpha_triangle_order(triangles)
+    n = length(triangles)
+    n < 32_768 && return sortperm(triangles)
+    # Pack the grade prefix and the triangle's position in one word.
+    mask = UInt64(nextpow(2, n) - 1)
+    sign_bit = UInt64(1) << 63
+    keys = Vector{UInt64}(undef, n)
+    @inbounds for i in eachindex(triangles)
+        grade = birth(triangles[i])
+        bits = reinterpret(UInt64, iszero(grade) ? 0.0 : grade)
+        ordered = iszero(bits & sign_bit) ? bits ⊻ sign_bit : ~bits
+        keys[i] = (ordered & ~mask) | UInt64(i - 1)
+    end
+    sort!(keys)
+    order = Vector{Int}(undef, n)
+    @inbounds for i in eachindex(keys)
+        order[i] = Int(keys[i] & mask) + 1
+    end
+    # Refine every tied prefix using the full grade and the simplex ID.
+    i = 1
+    @inbounds while i <= n
+        key = keys[i] & ~mask
+        last = i
+        while last < n && (keys[last + 1] & ~mask) == key
+            last += 1
+        end
+        if i != last
+            sort!(view(order, i:last); lt=(a, b) -> isless(triangles[a], triangles[b]))
+        end
+        i = last + 1
+    end
+    return order
+end
+
 function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) where {I,Ranked}
     dicts = simplex_dicts(alpha)
     if nv(alpha) < 8192 || length(dicts) < 3 || isempty(columns) ||
@@ -1028,7 +1062,7 @@ function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) wher
     end
     offsets[end] = offset
     rows = Vector{Int32}(undef, offset - 1)
-    order = Ranked ? sortperm(triangles) : eachindex(triangles)
+    order = Ranked ? _alpha_triangle_order(triangles) : eachindex(triangles)
     @inbounds for (row, triangle) in enumerate(order)
         for (local_face, slot) in enumerate(incidence[triangle])
             iszero(slot) && continue

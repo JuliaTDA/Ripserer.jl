@@ -96,6 +96,8 @@ function _first_vertex(index::I, ::Val{K}, hi::I, lo::I=I(K - 1)) where {I,K}
 end
 # Keep the exact binomial comparisons and their intermediate products in Int64.
 const _FAST_SIMPLEX_ROOT_LIMIT = Int64(1) << 57
+# Leave room for the products inside the exact Int128 binomial checks.
+const _WIDE_SIMPLEX_ROOT_LIMIT = Int128(1) << 120
 
 @inline function _simplex_root_estimate(index, ::Val{3})
     iszero(index) && return Int64(2)
@@ -115,7 +117,7 @@ end
     return trunc(Int64, 1.5 + sqrt(1.25 + sqrt(24.0 * index + 1.0)))
 end
 
-@inline function _checked_simplex_root(index::Int64, order, ::Type{I}=Int64) where {I}
+@inline function _checked_simplex_root(index::Union{Int64,Int128}, order, ::Type{I}=Int64) where {I}
     vertex = _simplex_root_estimate(index, order)
     while _binomial(I(vertex), order) > index
         vertex -= 1
@@ -139,6 +141,15 @@ end
     elseif index >= 0
         # The next candidate's rank can exceed typemax(Int64).
         return _checked_simplex_root(index, order, Int128)
+    end
+    return _search_first_vertex(index, order)
+end
+
+@inline function _first_vertex(index::Int128, order::Val{4})
+    if 0 <= index <= _FAST_SIMPLEX_ROOT_LIMIT
+        return Int128(_checked_simplex_root(Int64(index), order))
+    elseif 0 <= index <= _WIDE_SIMPLEX_ROOT_LIMIT
+        return Int128(_checked_simplex_root(index, order, Int128))
     end
     return _search_first_vertex(index, order)
 end
