@@ -48,6 +48,9 @@ end
 @safetestset "planar wedge types" begin
     include("computation/planar_wedge_type.jl")
 end
+@safetestset "marked planar wedge types" begin
+    include("computation/planar_marked_wedge_type.jl")
+end
 @safetestset "planar row paths" begin
     include("computation/planar_row_path.jl")
 end

@@ -137,6 +137,7 @@ filled.decomposition  # (two_spheres=0, three_spheres=0, moore_orders=BigInt[])
 
 ```@docs
 planar_wedge_type
+planar_marked_wedge_type
 ```
 
 ```julia
@@ -149,6 +150,9 @@ hexagon = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
 c = only(planar_wedge_type(hexagon; squared_cutoff=324,
                            obstruction=:octahedron, transversal=[1]).components)
 (c.circles, c.two_spheres)  # (0, 1)
+
+c = only(planar_marked_wedge_type(hexagon; squared_cutoff=324))
+only(c.decomposition.marked_spheres).opposite_pairs  # ((1, 4), (2, 5), (3, 6))
 ```
 
 ## Paths between cliques on horizontal rows
