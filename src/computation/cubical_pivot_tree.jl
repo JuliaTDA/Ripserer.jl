@@ -788,6 +788,13 @@ function _reduce_cubical_tree_columns!(
     pack_tails = tree isa _CubicalPivotTree{false} &&
                  keys isa Union{_CubicalPackedKeys,_CubicalRankKeys{true}}
     reduced = pack_tails ? UInt32[] : Int32[]
+    # The compact solver usually retains several tail entries per column.
+    # Reserve bounded storage once to avoid copying growing vectors.
+    count = length(columns)
+    if keys isa _CubicalRankKeys{true} && count >= (1 << 17)
+        sizehint!(starts, 1 + min(cld(3count, 5), 1 << 21))
+        sizehint!(reduced, min(3count, 1 << 23))
+    end
     grid = CartesianIndices(filtration.cubemap)
     verbose && (progress = Progress(length(columns); desc="Computing cubical H₁ intervals... "))
     @inbounds for edge in columns
