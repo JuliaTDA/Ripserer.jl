@@ -1152,7 +1152,7 @@ end
     return unsafe_trunc(UInt64, (Float64(value) - lo) * scale)
 end
 
-function _bucket_cubical_vertex_prefixes(values, lo, hi)
+function _bucket_cubical_vertex_prefixes(values, lo, hi, workspace)
     lower = Float64(lo)
     # The unused top code leaves room for rounding in the normalization.
     scale = Float64(0xfffffffe) / (Float64(hi) - lower)
@@ -1173,7 +1173,7 @@ function _bucket_cubical_vertex_prefixes(values, lo, hi)
     end
     ends = cumsum(counts)
     positions = [1; ends[1:(end - 1)] .+ 1]
-    words = Vector{UInt64}(undef, length(values))
+    words = workspace === nothing ? Vector{UInt64}(undef, length(values)) : workspace
     @inbounds for i in eachindex(values)
         prefix = _cubical_quantized_prefix(values[i], lower, scale)
         bucket = Int(prefix >>> 24) + 1
@@ -1293,7 +1293,7 @@ function _emit_cubical_rank_range!(ranks, levels, values, order, i, last, k, ref
     return k
 end
 
-function _rank_cubical_volume(data::Array{T,3}) where {T}
+function _rank_cubical_volume(data::Array{T,3}, workspace=nothing) where {T}
     values = vec(data)
     lo, hi = extrema(values)
     lo == hi && return fill(UInt32(1), size(data)), T[lo]
@@ -1301,7 +1301,7 @@ function _rank_cubical_volume(data::Array{T,3}) where {T}
         normalized = _rank_normalized_cubical_volume(data)
         normalized === nothing || return normalized
     end
-    words, buckets = _bucket_cubical_vertex_prefixes(values, lo, hi)
+    words, buckets = _bucket_cubical_vertex_prefixes(values, lo, hi, workspace)
     ranks = similar(data, UInt32)
     levels = similar(values)
     k = 0
@@ -1373,13 +1373,17 @@ function _ranked_cubical(
             end
         end
     end
-    ranks, levels = _rank_cubical_volume(data)
-    default_threshold && (level = last(levels))
-    # The threshold comparison admits +0.0 even when the cutoff is -0.0.
-    rank_limit = searchsortedlast(levels, iszero(level) ? zero(T) : level)
     reuse_scratch = Reuse && prod(shape) <= (1 << 21)
     cubemap = reuse_scratch ? _take_cubical_rank_scratch(shape) : Array{UInt32,3}(undef, shape)
     try
+        workspace = if Reuse && length(data) >= (1 << 20) && length(cubemap) >= 2length(data)
+            # The expansion below overwrites this storage after ranking.
+            reinterpret(UInt64, view(vec(cubemap), 1:2length(data)))
+        end
+        ranks, levels = _rank_cubical_volume(data, workspace)
+        default_threshold && (level = last(levels))
+        # Threshold comparison admits +0.0 even when the cutoff is -0.0.
+        rank_limit = searchsortedlast(levels, iszero(level) ? zero(T) : level)
         _stream_cubemap!(cubemap, ranks)
         packed = Cubical{3,UInt32,typeof(ranks)}(ranks, cubemap, UInt32(rank_limit))
         return _ranked_cubical_diagrams(packed, data, ranks, levels, level, options, Val(Reuse))

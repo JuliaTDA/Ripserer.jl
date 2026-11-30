@@ -1749,3 +1749,18 @@ end
     @test PH._unpack_cubical_links!(words, shape) == expected_links
     @test words == expected_grades
 end
+
+@testset "Cubical rank workspace preserves owned ranks and levels" begin
+    for T in (Float32, Float64)
+        close = T[-1, -0.3, 0, 0.5, nextfloat(T(0.5)), 1, 2]
+        extreme = T[-floatmax(T), -0.1, 0, 0.1, floatmax(T)]
+        for sample in (close, extreme)
+            data = reshape([sample[mod1(11i, length(sample))] for i in 1:8*9*7], 8,9,7)
+            buffer = zeros(UInt32, 2length(data)+2)
+            workspace = reinterpret(UInt64, view(buffer, 1:2length(data)))
+            ranks, levels = PH._rank_cubical_volume(data, workspace)
+            fill!(buffer, typemax(UInt32))
+            @test (ranks, levels) == PH._rank_cubical_volume(data)
+        end
+    end
+end
