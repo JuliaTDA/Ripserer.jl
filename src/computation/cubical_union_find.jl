@@ -335,8 +335,29 @@ function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descen
     return (codes,)
 end
 
+function _cubical_sparse_groups(scan, keys, order::Val{Descending}, scratch, roots, cells) where {Descending}
+    # Few local roots often leave few contacts. Above 24 MiB of forest
+    # parents, use the existing buckets to avoid the extra sort and storage.
+    keys isa _CubicalRankKeys{true} && cells <= (24 << 20) ÷ sizeof(Int32) &&
+        roots <= max(32, cells ÷ 2048) ||
+        return _cubical_candidate_groups(scan, keys, order, scratch)
+    cap = min(keys.levels ÷ 8, 1 << 19)
+    words = UInt64[]
+    scan() do grade, code
+        if length(words) <= cap
+            key = Descending ? ~grade : grade
+            push!(words, (UInt64(key) << 32) | UInt64(code))
+        end
+    end
+    length(words) <= cap || return _cubical_candidate_groups(scan, keys, order, scratch)
+    if length(words) > 1
+        _sort_cubical_grade_bucket!(words, similar(words), zeros(Int, 256), 1, length(words), Val(8))
+    end
+    return ((word % UInt32 for word in words),)
+end
+
 function _cubical_primal_buckets!(
-    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels, intervals, scratch
+    f, data, grades, parent, forest, grid, cells, strides, cstrides, cutoff, keys, levels, intervals, scratch, roots
 )
     nx = size(f.data, 1)
     sx, sy, sz = size(f.cubemap)
@@ -346,7 +367,7 @@ function _cubical_primal_buckets!(
     @inbounds for vertex in eachindex(parent)
         parent[vertex] = _cubical_root!(parent, Int32(vertex))
     end
-    groups = _cubical_candidate_groups(keys, Val(false), scratch) do visit
+    groups = _cubical_sparse_groups(keys, Val(false), scratch, roots, length(parent)) do visit
         # Visit all edges in descending linear cell order, the tie-break of
         # the primal sweep. Each bucket has that order on insertion.
         @inbounds for z in sz:-1:1, y in sy:-1:1
@@ -358,10 +379,10 @@ function _cubical_primal_buckets!(
             neighbor_stride = strides[axis]
             direction = UInt32(axis - 1)
             for x in width:-2:1
-                grade = grades[base + x]
-                grade <= limit || continue
                 id = vertex_base + ((x + 1) >>> 1)
                 parent[id] == parent[id + neighbor_stride] && continue
+                grade = grades[base + x]
+                grade <= limit || continue
                 code = (UInt32(id) << 2) | direction
                 visit(grade, code)
             end
@@ -414,20 +435,26 @@ function _cubical_h0_linear(f::Cubical{3,T}, cutoff, forest, keys, levels=nothin
     limit = threshold(f)
     parent = _cubical_forest_parents(length(data), scratch)
 
+    roots = 0
     # Preserve the axis and sign order for the local zero pairs.
     @inbounds for z in 1:nz, y in 1:ny, x in 1:nx
         id = Int32(x + (y - 1) * nx + (z - 1) * strides[3])
         grade = data[id]
         grade <= limit || continue
         root = 2x - 1 + 2(y - 1) * sx + 2(z - 1) * cstrides[3]
-        _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, x, nx, Int32(1), 1) ||
+        paired = _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, x, nx, Int32(1), 1) ||
         _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, y, ny, Int32(nx), sx) ||
         _pair_cubical_primal_axis!(parent, forest, data, id, grade, root, z, nz, Int32(strides[3]), cstrides[3])
+        roots += !paired
+    end
+
+    if roots <= 1
+        return _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cutoff, levels)
     end
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(parent) <= (typemax(UInt32) >>> 2)
         intervals = _cubical_primal_buckets!(f, data, grades, parent, forest, grid, cells,
-            strides, cstrides, cutoff, keys, levels, intervals, scratch)
+            strides, cstrides, cutoff, keys, levels, intervals, scratch, roots)
         return _append_cubical_primal_roots!(intervals, data, parent, grid, limit, cutoff, levels)
     end
 
@@ -640,7 +667,7 @@ end
 end
 
 function _cubical_dual_buckets!(
-    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch
+    f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch, roots
 )
     shape = size(top)
     wx, wy, wz = shape
@@ -650,7 +677,7 @@ function _cubical_dual_buckets!(
     @inbounds for id in Int32(1):(exterior - Int32(1))
         parent[id] = _cubical_root!(parent, id)
     end
-    groups = _cubical_candidate_groups(keys, Val(true), scratch) do visit
+    groups = _cubical_sparse_groups(keys, Val(true), scratch, roots, length(top)) do visit
         @inbounds for z in 1:wz, y in 1:wy, x in 1:wx
             c = (x, y, z)
             id = x + (y - 1) * wx + (z - 1) * dstride[3]
@@ -730,20 +757,24 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     exterior = Int32(length(top) + 1)
     parent = _cubical_forest_parents(Int(exterior), scratch)
 
+    roots = 0
     # Use linear strides in both scans. The packed face ordinal still
     # follows the top-cell traversal and the original directional order.
     @inbounds for z in 1:wz, y in 1:wy, x in 1:wx
         id = Int32(x + (y - 1) * wx + (z - 1) * dstride[3])
         root = 2x + (2y - 1) * sx + (2z - 1) * row
         g = grades[id]
-        _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, x, wx, Int32(1), 1, exterior) ||
+        paired = _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, x, wx, Int32(1), 1, exterior) ||
         _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, y, wy, Int32(wx), sx, exterior) ||
         _pair_cubical_dual_axis!(parent, forest, grades, cube, id, g, root, z, wz, Int32(dstride[3]), row, exterior)
+        roots += !paired
     end
+
+    iszero(roots) && return intervals
 
     if keys isa Union{_CubicalPackedKeys,_CubicalRankKeys} && length(top) <= typemax(UInt32) >>> 4
         return _cubical_dual_buckets!(
-            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch
+            f, cutoff, forest, top, cells, cube, grades, parent, exterior, dstride, cstride, keys, levels, intervals, scratch, roots
         )
     end
 

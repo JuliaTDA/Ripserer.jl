@@ -1547,3 +1547,30 @@ end
     @test EdgeCollapsedRips(low_degree; passes=:auto).adj ==
         EdgeCollapsedRips(low_degree; backend=:backward, passes=1).adj
 end
+
+
+@testset "Cubical sparse column buffer and dense fallback" begin
+    PH = TDARipserer
+    data = rand(MersenneTwister(982149), 8, 9, 10)
+    ranks, levels = PH._rank_cubical_volume(data)
+    f = Cubical(ranks)
+    grades = vec(f.cubemap)
+    primal = falses(size(f.cubemap))
+    dual = falses(size(f.cubemap))
+    keys = PH._CubicalRankKeys(length(levels))
+    for level in (nothing, UInt32(length(levels) ÷ 2))
+        reference, links, _ = PH._cubical_columns_in_cell_order(
+            f, primal, dual, grades, keys, zeros(UInt8, length(grades)), Int32[], level
+        )
+        @test length(reference) > 8
+        for cap in (4, length(reference) + 1)
+            columns = PH._CubicalAdaptiveColumns(Int32[], nothing, cap, keys)
+            actual, alt_links, _ = PH._cubical_columns_in_cell_order(
+                f, primal, dual, grades, keys, zeros(UInt8, length(grades)), columns, level
+            )
+            @test actual == reference
+            @test alt_links == links
+            @test isnothing(columns.positions) == (cap > length(reference))
+        end
+    end
+end

@@ -779,8 +779,10 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
     R = reuse ? UInt32 : Int32
     parallel = _cubical_parallel_volume(filtration)
     width = reuse ? size(filtration.cubemap, 1) : nothing
+    # Assemble columns first while all remaining square ranks fit the packed map.
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK &&
-            (1 << 18) <= length(filtration.data) < (1 << 22)
+            length(filtration.data) >= (1 << 18) &&
+            _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
         packed = _CubicalGradeWords(grades)
         plan = _cubical_columns_in_cell_order(
             filtration, primal, dual, packed, keys, _CubicalLinkWords(grades)

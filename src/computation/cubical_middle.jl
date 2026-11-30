@@ -7,6 +7,9 @@ end
     return x == y ? a > b : x < y
 end
 
+@inline _cubical_face_present(grades, face, limit) = @inbounds grades[face] <= limit
+@inline _cubical_face_present(_, _, ::Nothing) = true
+
 # One bit per signed coordinate direction, in increasing linear offset order.
 # A cofacet is a square touching the edge along an axis transverse to the edge.
 @inline function _cubical_cofacet_mask(dual, grades, limit, edge, axis, coordinates, shape, offsets)
@@ -15,11 +18,11 @@ end
         i == axis && continue
         if coordinates[i] > 1
             face = edge + offsets[4 - i]
-            grades[face] <= limit && !dual[face] && (mask |= UInt8(1) << (3 - i))
+            _cubical_face_present(grades, face, limit) && !dual[face] && (mask |= UInt8(1) << (3 - i))
         end
         if coordinates[i] < shape[i]
             face = edge + offsets[i + 3]
-            grades[face] <= limit && !dual[face] && (mask |= UInt8(1) << (i + 2))
+            _cubical_face_present(grades, face, limit) && !dual[face] && (mask |= UInt8(1) << (i + 2))
         end
     end
     return mask
@@ -65,6 +68,13 @@ struct _CubicalColumnBuckets{K}
     keys::K
 end
 
+mutable struct _CubicalAdaptiveColumns{K}
+    pending::Vector{Int32}
+    positions::Union{Nothing,Vector{Int32}}
+    limit::Int
+    keys::K
+end
+
 @inline _cubical_column_mark(axis) = UInt8(1) << (3 - axis)
 
 @inline function _store_cubical_column!(columns, links, grades, edge, mask, axis)
@@ -80,6 +90,28 @@ end
         buckets.positions[Int(_cubical_grade_key(buckets.keys, grades[edge])) + 1] += 1
     end
     return nothing
+end
+
+@inline function _store_cubical_column!(columns::_CubicalAdaptiveColumns, links, grades, edge, mask, axis)
+    positions = columns.positions
+    if positions === nothing
+        if length(columns.pending) < columns.limit
+            @inbounds links[edge] = mask
+            push!(columns.pending, Int32((edge << 2) | axis))
+            return nothing
+        end
+        # Replay the sparse prefix once, then mark and count the rest in place.
+        positions = _cubical_positions(columns.keys)
+        columns.positions = positions
+        buckets = _CubicalColumnBuckets(positions, columns.keys)
+        @inbounds for code in columns.pending
+            id = code >>> 2
+            _store_cubical_column!(buckets, links, grades, id, links[id], code & Int32(3))
+        end
+        empty!(columns.pending)
+    end
+    return _store_cubical_column!(_CubicalColumnBuckets(positions, columns.keys),
+                                  links, grades, edge, mask, axis)
 end
 
 @inline function _register_cubical_column!(
@@ -138,7 +170,7 @@ end
         while !iszero(bits)
             edge = 64word + trailing_zeros(bits) + 1
             bits &= bits - UInt64(1)
-            grades[edge] > limit && continue
+            _cubical_face_present(grades, edge, limit) || continue
             x = (edge - base + 1) >>> 1
             _register_cubical_column!(columns, links, grades, primal, dual,
                 offsets, strides, shape, (x, y, z), edge, limit, Val(Axis))
@@ -152,19 +184,30 @@ function _cubical_columns_in_cell_order(
 )
     # For large volumes, stream the marked columns out of the cofacet map.
     # A short ID list avoids the extra map scan on smaller volumes.
-    if length(filtration.data) >= (1 << 22)
+    threshold_value = threshold(filtration)
+    limit = keys isa _CubicalRankKeys && threshold_value == keys.levels ? nothing : threshold_value
+    n = length(filtration.data)
+    reachable = keys isa _CubicalRankKeys{true} && !_cubical_parallel_volume(filtration) &&
+                length(grades) <= typemax(Int32) >>> 2 &&
+                _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
+    if n >= (1 << 22)
+        if reachable
+            columns = _CubicalAdaptiveColumns(Int32[], nothing, n ÷ 16, keys)
+            return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, columns, limit)
+        end
         buckets = _CubicalColumnBuckets(_cubical_positions(keys), keys)
-        return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, buckets)
+        return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, buckets, limit)
     end
-    return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, Int32[])
+    return _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, Int32[], limit)
 end
 
-function _cubical_columns_in_cell_order(filtration, primal, dual, grades, keys, links, columns)
+function _cubical_columns_in_cell_order(
+    filtration, primal, dual, grades, keys, links, columns, limit=threshold(filtration)
+)
     sx, sy, sz = size(filtration.cubemap)
     strides = (1, sx, sx * sy)
     offsets = (-strides[3], -strides[2], -1, 1, strides[2], strides[3])
     shape = size(filtration.data)
-    limit = threshold(filtration)
     # Visit candidate edges in consecutive lines for stable grade buckets.
     chunks = primal.chunks
     @inbounds for z in 1:sz, y in 1:sy
@@ -196,6 +239,16 @@ function _cubical_bucket_starts!(positions)
 end
 
 function _cubical_bucket_columns!(columns::Vector{Int32}, grades, links, sx, sy, sz, keys)
+    if keys isa _CubicalRankKeys && length(columns) <= keys.levels ÷ 8
+        # Packed ranks use the same descending grade, ascending cell order
+        # as the stable buckets without clearing one slot per volume level.
+        words = [@inbounds((UInt64(~grades[id]) << 32) | UInt64(id)) for id in columns]
+        sort!(words)
+        @inbounds for i in eachindex(columns)
+            columns[i] = words[i] % Int32
+        end
+        return columns
+    end
     positions = _cubical_positions(keys)
     @inbounds for id in columns
         positions[Int(_cubical_grade_key(keys, grades[id])) + 1] += 1
@@ -208,6 +261,19 @@ function _cubical_bucket_columns!(columns::Vector{Int32}, grades, links, sx, sy,
         positions[slot] += 1
     end
     return sorted
+end
+
+function _cubical_bucket_columns!(columns::_CubicalAdaptiveColumns, grades, links, sx, sy, sz, keys)
+    positions = columns.positions
+    if positions === nothing
+        ids = columns.pending
+        @inbounds for i in eachindex(ids)
+            ids[i] >>>= 2
+        end
+        return _cubical_bucket_columns!(ids, grades, links, sx, sy, sz, keys)
+    end
+    buckets = _CubicalColumnBuckets(positions, keys)
+    return _cubical_bucket_columns!(buckets, grades, links, sx, sy, sz, keys)
 end
 
 function _cubical_bucket_columns!(buckets::_CubicalColumnBuckets, grades, links, sx, sy, sz, keys)
@@ -255,14 +321,17 @@ end
     return zero(eltype(heap))
 end
 
-function _cubical_square_ranks_fit(shape, cubemap_length)
-    # Cell IDs still index the full map. Each top cell pairs with a
-    # distinct square in the dual forest, even at a finite threshold.
-    cubemap_length <= typemax(Int32) || return false
+@inline function _cubical_square_rank_bound(shape)
+    # Each top cell pairs with a distinct square in the dual forest,
+    # even at a finite threshold. Subtract those pairs from all squares.
     nx, ny, nz = shape
     x, y, z = nx - 1, ny - 1, nz - 1
-    remaining = 2x * y * z + x * y + x * z + y * z
-    return remaining < _CUBICAL_WIDE_PIVOT_TREE_LIMIT
+    return 2x * y * z + x * y + x * z + y * z
+end
+
+function _cubical_square_ranks_fit(shape, cubemap_length)
+    return cubemap_length <= typemax(Int32) &&
+           _cubical_square_rank_bound(shape) < _CUBICAL_WIDE_PIVOT_TREE_LIMIT
 end
 
 function _cubical_middle(filtration::Cubical{3}, cutoff, verbose, primal, dual;
