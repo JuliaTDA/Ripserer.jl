@@ -1604,6 +1604,30 @@ end
     end
 end
 
+@testset "Packed cofacets on larger edge-collapsed graphs" begin
+    n = 1088
+    data = spzeros(Float32, n, n)
+    for vertex in 1:n, step in 1:8
+        neighbor = mod1(vertex + step, n)
+        data[vertex, neighbor] = data[neighbor, vertex] = 1 + mod(vertex + 2neighbor, 4)
+    end
+    for I in (Int64, Int128), threshold in (3f0, 4f0)
+        reference = Rips{I,Float32,typeof(data)}(data, threshold)
+        collapsed = EdgeCollapsedRips{I,Float32}(data, threshold)
+        @test isnothing(PH._terminal_rips_pairs(reference, false))
+        pairs = PH._terminal_rips_pairs(collapsed, false)
+        @test pairs isa PH._RipsApparentPairs
+        for reps in (0:2, true)
+            actual = ripserer(collapsed; dim_max=3, reps)
+            expected = ripserer(reference; dim_max=3, reps)
+            @test _simplex_signature.(actual) == _simplex_signature.(expected)
+            @test representative.(actual[2]) == representative.(expected[2])
+        end
+    end
+    narrow = EdgeCollapsedRips{Int32,Float32}(data, 4f0)
+    @test isnothing(PH._terminal_rips_pairs(narrow, false))
+end
+
 @testset "Adaptive backward collapse preserves exact barcodes" begin
     rng = Xoshiro(73619)
     cloud = randn(rng, 4, 144)

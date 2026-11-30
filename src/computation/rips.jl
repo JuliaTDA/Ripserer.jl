@@ -66,13 +66,16 @@ function _terminal_rips_pairs(
     # graphs are cheaper to enumerate directly from their existing columns.
     64 <= n <= 16384 && isbitstype(T) && sizeof(T) <= 8 || return nothing
     adj = adjacency_matrix(rips)
-    # The dense view also serves intermediate dimensions on small collapsed
-    # graphs. Preserve the existing selector for narrower simplex indices.
+    # The dense view also serves intermediate dimensions on collapsed graphs
+    # with native or wide simplex indices. For larger graphs, build the
+    # bitsets from stored edges so moderate degrees can amortize the view.
+    # Choose this after collapse so its adaptive sweep retains the same graph.
     reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips
-    if n <= 2048 && nnz(adj) >= _packed_rips_adjacency_cutoff(n, reusable)
+    cutoff = reusable && n > 1024 ? 16n : _packed_rips_adjacency_cutoff(n, reusable)
+    if n <= 2048 && nnz(adj) >= cutoff
         grades = Matrix(adj)
         dense = Rips{I,T,typeof(grades)}(grades, threshold(rips))
-        if reusable && n <= 1024
+        if reusable
             return _packed_rips_from_csc(dense, adj)
         end
         return _terminal_rips_pairs(dense, false)
