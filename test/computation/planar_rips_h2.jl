@@ -169,3 +169,28 @@ end
     end
     @test all(p -> planar_rips_h2(p; squared=true) == ordinary_h2(p), clouds)
 end
+
+@testset "Compressed edge links and selected generators" begin
+    hexagon = [(10, 0), (5, 9), (-5, 9), (-10, 0), (-5, -9), (5, -9)]
+    clustered = [(3x + dx, 3y) for (x, y) in hexagon for dx in 0:1]
+    @test_throws ArgumentError planar_h2_generators(hexagon; selection=:unknown)
+    @test_throws ArgumentError planar_rips_h2(hexagon; backend=:unknown)
+    @test length(planar_h2_generators(clustered; selection=:births)) <
+          length(planar_h2_generators(clustered))
+    clouds = [hexagon, clustered, vcat(hexagon, hexagon[1:2]), reverse(clustered)]
+    rng = MersenneTwister(27145)
+    append!(clouds, [[(rand(rng, -4:4), rand(rng, -4:4)) for _ in 1:n]
+                    for n in 6:12 for _ in 1:5])
+    for pts in clouds
+        all_supports = planar_h2_generators(pts)
+        selected = planar_h2_generators(pts; selection=:births)
+        @test all(in(all_supports), selected) && length(selected) <= binomial(length(pts), 2)
+        exact = ordinary_h2(pts)
+        @test planar_rips_h2(pts; squared=true) == exact
+        @test planar_rips_h2(pts; squared=true, backend=:octahedral) == exact
+        sites = TDARipserer._planar_exact_sites(pts)
+        ranks, vals, _ = TDARipserer._planar_grades(sites)
+        pairs = TDARipserer._planar_h2_pairs(ranks, vals, copy(selected))
+        @test [(vals[a], vals[b]) for (a, b) in pairs] == exact
+    end
+end

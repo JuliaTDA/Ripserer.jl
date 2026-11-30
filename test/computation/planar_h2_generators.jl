@@ -152,3 +152,41 @@ end
         @test length(bases[2])-boundaries == expected
     end
 end
+
+@testset "Tied shortest diagonals and six-label order" begin
+    # All three diameters have length 10. Distinct copies can supply each of
+    # the six vertices independently, without duplicating its anchor choices.
+    hex = [(5, 0), (3, 4), (-3, 4), (-5, 0), (-3, -4), (3, -4)]
+    records = planar_h2_generators(repeat(hex, 2))
+    @test length(records) == 2^6
+    @test all(g -> (g.squared_birth, g.squared_death) == (80, 100), records)
+    labels = [Tuple(sort!([i for pair in g.opposite_pairs for i in pair])) for g in records]
+    expected = sort!([Tuple(sort!(collect(s))) for
+                      s in Iterators.product(((i, i + 6) for i in 1:6)...)][:])
+    @test labels == expected
+end
+
+@testset "Large lens with coincident and projection-tied sites" begin
+    # Between the two poles, the three clusters on each side give 18
+    # nonisolated labels. Coincident labels independently lift each of the
+    # base site's appearances in an octahedral support.
+    base = [(-50, 0), (50, 0), [(x, y) for y in (-49, 49) for x in (-24, 0, 24)]...]
+    labels = [1, 2, repeat(3:8, 6)...]
+    records = planar_h2_generators(base[labels])
+    counts = Dict()
+    for g in records
+        pairs = Tuple(sort!([minmax(labels[i], labels[j]) for (i, j) in g.opposite_pairs]))
+        key = (pairs, g.squared_birth, g.squared_death)
+        counts[key] = get(counts, key, 0) + 1
+    end
+    expected = Dict(
+        (g.opposite_pairs, g.squared_birth, g.squared_death) =>
+            prod(count(==(label), labels) for pair in g.opposite_pairs for label in pair)
+        for g in planar_h2_generators(base)
+    )
+    @test sum(values(expected)) == 3 * 6^4
+    @test counts == expected
+    sites = [Tuple(sort!([i for pair in g.opposite_pairs for i in pair])) for g in records]
+    @test issorted(sites) && allunique(sites)
+    @test isempty(planar_h2_generators([(i, y) for y in (-25, 25) for i in 0:34]))
+end

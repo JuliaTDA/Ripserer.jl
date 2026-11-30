@@ -85,6 +85,9 @@ planar_edge_link
 planar_h2_generators
 ```
 
+Pass `selection=:births` for a generating family of at most one sphere per pair
+of site labels. The default returns all six-site octahedral spheres.
+
 ## Wedge decisions for components with one loop
 
 ```@docs
@@ -110,8 +113,10 @@ planar_rips_h2(hexagon; squared=true)                  # [(324//1, 400//1)]
 planar_rips_h2(vcat(hexagon, [(8, 3)]); squared=true)  # [(324//1, 333//1)]
 ```
 
-The seventh site fills the sphere before an opposite edge appears in the original
-hexagon. The returned intervals include fillings and dependencies from all input sites.
+The default `backend=:edge_links` uses a filtered chain complex with at most one
+degree-two row per pair of sites and O(n³) degree-three relations. The optional
+`backend=:octahedral` uses explicit generators. The seventh site fills the sphere
+before an opposite edge appears in the original hexagon. The returned intervals include fillings and dependencies from all input sites.
 
 ## Moore decompositions at a fixed planar cutoff
 

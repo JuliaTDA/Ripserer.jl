@@ -105,7 +105,7 @@ function _planar_h2_pairs(ranks, values, generators)
 end
 
 """
-    planar_rips_h2(points; squared=false)
+    planar_rips_h2(points; squared=false, backend=:edge_links)
 
 Compute all positive-length Euclidean diameter-Rips H₂ persistence intervals over F₂
 from a finite vector of planar points. Return a degree-two `PersistenceDiagram` with
@@ -113,28 +113,32 @@ Float64 distances, or set `squared=true` to return a sorted vector of pairs of e
 squared rational endpoints. Coordinates may be finite integers, rationals or floats
 and retain their exact supplied values. Repeated locations are coalesced.
 
-The algorithm enumerates induced octahedral spheres on six sites. Their triangular
-cycles generate second homology at each grade. A tetrahedron through any four sites
-can give a filling relation: the method processes these boundaries and the generator
-cycles together to determine the ambient barcode. It groups simultaneous edges before
-inserting new generators and omits intervals of length zero.
+The default `backend=:edge_links` processes the edges in increasing distance order.
+In each edge link it reduces two cliques and keeps one cross edge from each
+connected component of their bipartite incidence graph. Cancellation within each
+grade leaves at most one degree-two row per edge and O(n³) tetrahedron relations
+overall. Binary matrix reduction and the search for these relations incur additional
+cost. Equal distances use a realizable infinitesimal order and the output endpoints
+are reported at the original grades.
 
-Six-site enumeration costs O(n⁶) rank comparisons after distance sorting. The sweep
-can visit O(n⁴) tetrahedra, and sparse binary reduction has additional time and
-storage costs depending on the sizes of its columns. A collinear cloud returns
-immediately after normalization. The sweep stops once every candidate has filled or
-a site is adjacent to every other site.
+Use `backend=:octahedral` to compute the same barcode from six-site cycle generators
+and ambient tetrahedron boundaries. Both methods return immediately on a collinear cloud.
 """
-function planar_rips_h2(input::AbstractVector; squared::Bool=false)
+function planar_rips_h2(input::AbstractVector; squared::Bool=false, backend::Symbol=:edge_links)
+    backend in (:edge_links, :octahedral) || throw(ArgumentError("unknown planar H₂ backend: $backend"))
     points, scale = _planar_lattice(input)
     result = Tuple{Rational{BigInt},Rational{BigInt}}[]
     # Within a collinear component the leftmost site folds onto its next neighbor.
     if length(points) >= 6 &&
         any(p -> !iszero(_planar_turn(first(points), last(points), p)), points)
-        ranks, values, _ = _planar_grades(points)
-        generators = _planar_h2_generators(ranks, values)
+        ranks, values, ties = _planar_grades(points)
+        pairs = if backend === :edge_links
+            _h2_compressed_pairs(points, ranks, ties)
+        else
+            _planar_h2_pairs(ranks, values, _planar_h2_generators(ranks, values))
+        end
         denominator2 = scale^2
-        for (birth, death) in _planar_h2_pairs(ranks, values, generators)
+        for (birth, death) in pairs
             push!(
                 result,
                 (big(values[birth]) // denominator2, big(values[death]) // denominator2),
