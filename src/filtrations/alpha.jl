@@ -1282,23 +1282,34 @@ end
     return cell
 end
 
-function _alpha_dual_incidence(filtration::Alpha{I}, columns) where {I}
-    tetrahedra = simplex_dicts(filtration)[4]
-    max(length(tetrahedra), length(columns)) < typemax(Int32) || return nothing
+@inline function _alpha_dual_facets(vertices::NTuple{N}) where {N}
+    return ntuple(i -> index(TupleTools.deleteat(vertices, i)), Val(N))
+end
+
+@inline function _alpha_dual_facets(vertices::NTuple{4})
+    a, b, c, d = vertices
+    return (index((b, c, d)), index((a, c, d)), index((a, b, d)), index((a, b, c)))
+end
+
+function _alpha_dual_incidence(
+    filtration::Alpha{I}, columns::AbstractVector{Simplex{D,Float64,I}},
+) where {I,D}
+    cofaces = simplex_dicts(filtration)[D + 2]
+    max(length(cofaces), length(columns)) < typemax(Int32) || return nothing
     ids = Dict{I,Int32}()
     sizehint!(ids, length(columns))
     for (i, column) in enumerate(columns)
         ids[index(column)] = i
     end
-    rows = Simplex{3,Float64,I}[]
-    sizehint!(rows, length(tetrahedra))
+    rows = Simplex{D + 1,Float64,I}[]
+    sizehint!(rows, length(cofaces))
     first, second = zeros(Int32, length(columns)), zeros(Int32, length(columns))
     limit = threshold(filtration)
-    @inbounds for (id, grade) in tetrahedra
+    @inbounds for (id, grade) in cofaces
         grade <= limit || continue
-        push!(rows, Simplex{3,Float64,I}(id, grade))
-        a, b, c, d = _vertices(id, Val(4))
-        for face in (index((b, c, d)), index((a, c, d)), index((a, b, d)), index((a, b, c)))
+        push!(rows, Simplex{D + 1,Float64,I}(id, grade))
+        vertices = _vertices(id, Val(D + 2))
+        for face in _alpha_dual_facets(vertices)
             i = get(ids, face, Int32(0))
             iszero(i) && continue
             if iszero(first[i])
@@ -1322,15 +1333,21 @@ end
 
 function _terminal_alpha_diagram(
     matrix::CoboundaryMatrix{true,Mod{2},F}, cutoff, verbose, reps
-) where {I<:Union{Int,Int128},F<:Alpha{I,<:SVector{3}}}
+) where {I<:Union{Int,Int128},N,F<:Alpha{I,<:SVector{N}}}
+    3 <= N <= 6 && dim(matrix) == N - 2 || return nothing
     filtration = matrix.filtration
-    dim(matrix) == 1 && _can_reduce_alpha_dually(filtration, cutoff, verbose, reps) || return nothing
+    eligible = if N == 3
+        _can_reduce_alpha_dually(filtration, cutoff, verbose, reps)
+    else
+        !verbose && !reps && cutoff >= 0 && !isempty(simplex_dicts(filtration)[N + 1])
+    end
+    eligible || return nothing
 
-    columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,I})
-               if !haskey(matrix.reduced, triangle)]
+    columns = [face for face in _next_matrix_columns(filtration, (), Simplex{N - 1,Float64,I})
+               if !haskey(matrix.reduced, face)]
     sort!(columns; rev=true)
     diagram = _alpha_dual_diagram(filtration, cutoff, columns)
-    if isnothing(diagram)
+    if N == 3 && isnothing(diagram)
         # The fallback stores coefficient bits alongside tetrahedron indices.
         index_overflow_check(filtration, Mod{2}, 2)
     end
@@ -1342,8 +1359,8 @@ function _alpha_dual_diagram(filtration::Alpha, cutoff, columns)
     incidence = _alpha_dual_incidence(filtration, columns)
     isnothing(incidence) && return nothing
     rows, first, second = incidence
-    # Reversing the dual graph sweep pairs each triangle with the earliest
-    # surviving tetrahedron, which is the pivot the column reducer picks.
+    # The reverse sweep pairs a face with the earlier surviving coface,
+    # which is the pivot the column reducer would pick.
     parents = collect(Int32(1):Int32(length(rows)))
     intervals = PersistenceInterval[]
     @inbounds for (i, column) in enumerate(columns)
@@ -1366,6 +1383,6 @@ function _alpha_dual_diagram(filtration::Alpha, cutoff, columns)
         end
     end
     diagram = PersistenceDiagram(sort!(intervals; by=persistence);
-        threshold=Float64(threshold(filtration)), dim=2, field=Mod{2}, filtration)
+        threshold=Float64(threshold(filtration)), dim=dim(eltype(columns)), field=Mod{2}, filtration)
     return postprocess_diagram(filtration, diagram)
 end

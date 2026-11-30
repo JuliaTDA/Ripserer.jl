@@ -250,6 +250,41 @@ else
         end
     end
 
+    @testset "Terminal Alpha pairing in higher dimensions" begin
+        PH = TDARipserer
+        rng = MersenneTwister(87011)
+        location(simplex) = simplex === nothing ? nothing : (index(simplex), birth(simplex), sign(simplex))
+        signature(diagram) = [(birth(bar), death(bar), location(birth_simplex(bar)),
+                               location(death_simplex(bar))) for bar in diagram]
+
+        for (d, I) in ((4, Int), (5, Int128), (6, Int))
+            points = [SVector{d}(rand(rng, d)) for _ in 1:34]
+            alpha = Alpha{I}(points; threshold=Inf)
+            grades = sort!(collect(values(alpha.dicts[end])))
+            for limit in (Inf, grades[cld(length(grades), 2)]), cutoff in (0.0, 0.01)
+                truncated = typeof(alpha)(alpha.dicts, alpha.adj, limit, alpha.points)
+                terminal = d - 1
+                ordinary = ripserer(truncated; dim_max=terminal, cutoff, reps=terminal:terminal)
+                dual = ripserer(truncated; dim_max=terminal, cutoff)
+                @test signature(last(dual)) == signature(last(ordinary))
+            end
+        end
+
+        # Three maximal cofaces incident to the same facet cannot form a dual edge.
+        dicts = [Dict{Int,Float64}() for _ in 0:4]
+        for vertex in 1:7
+            dicts[1][vertex] = 0.0
+        end
+        face = index((4, 3, 2, 1))
+        dicts[4][face] = 1.0
+        for vertex in 5:7
+            dicts[5][index((vertex, 4, 3, 2, 1))] = 2.0
+        end
+        alpha = Alpha(dicts, PH._alpha_adjacency_matrix(dicts), Inf, fill(SA[0.0, 0.0, 0.0, 0.0], 7))
+        column = Simplex{3,Float64,Int}(face, 1.0)
+        @test isnothing(PH._alpha_dual_incidence(alpha, [column]))
+    end
+
     if Int === Int64
         @testset "Native tetrahedron indices in terminal Alpha reduction" begin
             PH = TDARipserer
