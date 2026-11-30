@@ -101,6 +101,32 @@ include("zigzag_oracle.jl")
 end
 
 
+@testset "Batch zigzag across repeated cell lifetimes" begin
+    initial = [(1, 2, 3, 4)]
+    events = [
+        :remove => (1, 2, 3, 4), :remove => (1, 2, 3), :remove => (1, 2, 4),
+        :remove => (1, 2), :add => (1, 2), :add => (1, 2, 3), :add => (1, 2, 4),
+        :add => (1, 2, 3, 4), :remove => (1, 2, 3, 4), :remove => (1, 2, 3),
+        :add => (5,), :add => (4, 5), :remove => (4, 5), :remove => (5,),
+        :add => (5,), :add => (4, 5),
+    ]
+    signature(diagrams) = [
+        (d.dim, d.kind, d.steps, [(birth(b), death(b), hasproperty(b, :right_censored)) for b in d])
+        for d in diagrams
+    ]
+    for dim_max in 0:3
+        online = zigzag_persistence((event for event in events); initial, dim_max)
+        batch = zigzag_persistence(events; initial, dim_max)
+        @test signature(batch) == signature(online)
+    end
+    @test signature(zigzag_persistence(ZigzagEvent[]; initial, dim_max=2)) ==
+        signature(zigzag_persistence((); initial, dim_max=2))
+    @test_throws ArgumentError zigzag_persistence([:add => (1, 2)])
+    @test_throws ArgumentError zigzag_persistence([:remove => (1,)]; initial)
+    @test_throws ArgumentError zigzag_persistence([:remove => (5,)]; initial)
+    @test_throws ArgumentError zigzag_persistence([:add => (1,)]; initial)
+end
+
 @testset "Cycle histories survive boundary deletion and reuse" begin
     state = ZigzagPersistence(; initial=[(1, 2), (2, 3), (3, 4)], reps=true)
     events = [:remove => (2, 3), :add => (1, 4), :add => (2, 3), :remove => (1, 2),

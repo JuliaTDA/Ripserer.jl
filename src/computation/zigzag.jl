@@ -386,7 +386,9 @@ end
 
 Compute zigzag PH over F2 from simplex insertions/deletions. Each element is
 a [`ZigzagEvent`](@ref) or `:add => vertices` / `:remove => vertices` pair.
-Uses the same online sparse-basis engine as [`ZigzagPersistence`](@ref).
+Vectors of events without representative tracking use a batch reduction that
+stores one cell per insertion and its coned copy. Other iterables and runs
+with representatives use the online engine [`ZigzagPersistence`](@ref).
 
 ```julia
 events = [:add => (1,), :add => (2,), :add => (1, 2), :remove => (1, 2)]
@@ -394,6 +396,9 @@ diagrams = zigzag_persistence(events; dim_max=0)
 ```
 """
 function zigzag_persistence(events; dim_max=1, initial=(), reps::Bool=false)
+    if !reps && events isa AbstractVector
+        return _zigzag_batch(events, dim_max, initial)
+    end
     state = ZigzagPersistence(; dim_max=dim_max, initial=initial, reps=reps)
     for event in events
         push!(state, event)
