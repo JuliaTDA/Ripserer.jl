@@ -1080,11 +1080,39 @@ function _indexed_coboundary(incidence::_AlphaTriangleIncidence, _, edge::Simple
     end
 end
 
-struct _AlphaRankedIncidence{D,I}
+struct _AlphaRankedIncidence{C<:AbstractVector{<:Simplex}}
     offsets::Vector{Int32}
-    cofaces::Vector{Simplex{D,Float64,I}}
+    cofaces::C
     order::Vector{Int}
     rows::Vector{Int32}
+end
+
+struct _AlphaIncidenceWorkspace{I}
+    sizes::Vector{Int}
+    slots::Dict{I,Int32}
+    counts::Vector{Int32}
+    offsets::Vector{Int32}
+    facets::Vector{Int32}
+    rows::Vector{Int32}
+    cofaces::Vector{Simplex{0,Float64,I}}
+    keys::Vector{UInt64}
+    order::Vector{Int}
+end
+
+function _AlphaIncidenceWorkspace(alpha::Alpha{I}, last_degree) where {I}
+    limit = threshold(alpha)
+    dicts = simplex_dicts(alpha)
+    sizes = [limit == Inf ? length(dicts[d + 1]) : count(<=(limit), values(dicts[d + 1]))
+             for d in 1:(last_degree + 1)]
+    columns = maximum(view(sizes, 1:last_degree))
+    cofaces = maximum(view(sizes, 2:(last_degree + 1)))
+    incidences = maximum(d -> (d + 2) * sizes[d + 1], 1:last_degree)
+    return _AlphaIncidenceWorkspace(
+        sizes, sizehint!(Dict{I,Int32}(), columns), Vector{Int32}(undef, columns),
+        Vector{Int32}(undef, columns + 1), Vector{Int32}(undef, incidences),
+        Vector{Int32}(undef, incidences), Vector{Simplex{0,Float64,I}}(undef, cofaces),
+        Vector{UInt64}(undef, cofaces), Vector{Int}(undef, cofaces),
+    )
 end
 
 function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Union{Int,Int128}}
@@ -1095,10 +1123,17 @@ end
 function _alpha_coface_order(cofaces)
     n = length(cofaces)
     n < 32_768 && return sortperm(cofaces)
+    return _alpha_coface_order!(cofaces, Vector{UInt64}(undef, n), Vector{Int}(undef, n))
+end
+
+function _alpha_coface_order!(cofaces, keys, order)
+    n = length(cofaces)
+    resize!(order, n)
+    n < 32_768 && return sortperm!(order, cofaces)
     # Pack the grade prefix and the simplex position in one word.
     mask = UInt64(nextpow(2, n) - 1)
     sign_bit = UInt64(1) << 63
-    keys = Vector{UInt64}(undef, n)
+    resize!(keys, n)
     @inbounds for i in eachindex(cofaces)
         grade = birth(cofaces[i])
         bits = reinterpret(UInt64, iszero(grade) ? 0.0 : grade)
@@ -1106,7 +1141,6 @@ function _alpha_coface_order(cofaces)
         keys[i] = (ordered & ~mask) | UInt64(i - 1)
     end
     sort!(keys)
-    order = Vector{Int}(undef, n)
     @inbounds for i in eachindex(keys)
         order[i] = Int(keys[i] & mask) + 1
     end
@@ -1132,21 +1166,29 @@ function _alpha_triangle_incidence(alpha::Alpha{I}, columns::Vector{Simplex{1,Fl
 end
 
 function _alpha_cofacet_incidence(
-    alpha::Alpha{I}, columns::Vector{Simplex{D,Float64,I}}, ::Val{Ranked},
+    alpha::Alpha{I}, columns::Vector{Simplex{D,Float64,I}}, ::Val{Ranked}, workspace=nothing,
 ) where {I,D,Ranked}
     by_id = simplex_dicts(alpha)[D + 2]
     length(columns) < typemax(Int32) && length(by_id) < typemax(Int32) ÷ (D + 2) || return nothing
     Ranked && length(by_id) >= _CUBICAL_PIVOT_TREE_LIMIT && return nothing
-    slots = Dict{I,Int32}()
-    sizehint!(slots, length(columns))
+    slots = isnothing(workspace) ? sizehint!(Dict{I,Int32}(), length(columns)) : empty!(workspace.slots)
+    if isnothing(workspace)
+        counts = zeros(Int32, length(columns))
+        offsets = Vector{Int32}(undef, length(columns) + 1)
+        cofaces = sizehint!(Simplex{D + 1,Float64,I}[], length(by_id))
+        incidence = sizehint!(NTuple{D + 2,Int32}[], length(by_id))
+    else
+        counts = fill!(resize!(workspace.counts, length(columns)), Int32(0))
+        offsets = resize!(workspace.offsets, length(columns) + 1)
+        capacity = workspace.sizes[D + 1]
+        # Simplex dimensions have the same storage layout. Next-degree
+        # columns and interval metadata hold values from the current view.
+        cofaces = reinterpret(Simplex{D + 1,Float64,I}, resize!(workspace.cofaces, capacity))
+        incidence = reinterpret(NTuple{D + 2,Int32}, resize!(workspace.facets, (D + 2) * capacity))
+    end
     for (slot, column) in enumerate(columns)
         slots[index(column)] = slot
     end
-    counts = zeros(Int32, length(columns))
-    cofaces = Simplex{D + 1,Float64,I}[]
-    incidence = NTuple{D + 2,Int32}[]
-    sizehint!(cofaces, length(by_id))
-    sizehint!(incidence, length(by_id))
     source = if Ranked
         by_id
     else
@@ -1155,19 +1197,27 @@ function _alpha_cofacet_incidence(
         ((id, by_id[id]) for id in ids)
     end
     limit = threshold(alpha)
+    kept = 0
     @inbounds for (id, grade) in source
         grade <= limit || continue
         vertices = _vertices(id, Val(D + 2))
         facets = map(face -> get(slots, face, Int32(0)), _alpha_facet_ids(vertices))
         # Ranked cofaces also supply the columns for the next degree.
         !Ranked && all(iszero, facets) && continue
-        push!(cofaces, Simplex{D + 1,Float64,I}(id, grade))
-        push!(incidence, facets)
+        coface = Simplex{D + 1,Float64,I}(id, grade)
+        if isnothing(workspace)
+            push!(cofaces, coface)
+            push!(incidence, facets)
+        else
+            kept += 1
+            cofaces[kept] = coface
+            incidence[kept] = facets
+        end
         for slot in facets
             iszero(slot) || (counts[slot] += 1)
         end
     end
-    offsets = Vector{Int32}(undef, length(columns) + 1)
+    isnothing(workspace) || resize!(workspace.cofaces, kept)
     offset = Int32(1)
     @inbounds for i in eachindex(counts)
         offsets[i] = offset
@@ -1175,8 +1225,14 @@ function _alpha_cofacet_incidence(
         counts[i] = offsets[i]
     end
     offsets[end] = offset
-    rows = Vector{Int32}(undef, offset - 1)
-    order = Ranked ? _alpha_coface_order(cofaces) : eachindex(cofaces)
+    rows = isnothing(workspace) ? Vector{Int32}(undef, offset - 1) : resize!(workspace.rows, offset - 1)
+    order = if !Ranked
+        eachindex(cofaces)
+    elseif isnothing(workspace)
+        _alpha_coface_order(cofaces)
+    else
+        _alpha_coface_order!(cofaces, workspace.keys, workspace.order)
+    end
     @inbounds for (row, coface) in enumerate(order)
         for (local_face, slot) in enumerate(incidence[coface])
             iszero(slot) && continue
@@ -1281,9 +1337,11 @@ function _try_ranked_alpha_highdim!(
     any(d -> _reps(reps, d), 1:dim_max) && return false
     dicts = simplex_dicts(filtration)
     # Bound the number of stored incidences before reducing any degree.
-    for d in 1:min(dim_max, N - 2)
+    last_indexed = min(dim_max, N - 2)
+    for d in 1:last_indexed
         length(dicts[d + 2]) < _CUBICAL_PIVOT_TREE_LIMIT ÷ (d + 2) || return false
     end
+    workspace = last_indexed > 1 ? _AlphaIncidenceWorkspace(filtration, last_indexed) : nothing
     diagrams = PersistenceDiagram[]
     for d in 1:dim_max
         if d == N - 1
@@ -1291,7 +1349,7 @@ function _try_ranked_alpha_highdim!(
             isnothing(top) && return false
             push!(diagrams, top)
         else
-            incidence = _alpha_cofacet_incidence(filtration, columns, Val(true))
+            incidence = _alpha_cofacet_incidence(filtration, columns, Val(true), workspace)
             isnothing(incidence) && return false
             reduction = _reduce_ranked_alpha_columns(filtration, columns, incidence, cutoff)
             isnothing(reduction) && return false
