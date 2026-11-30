@@ -36,11 +36,19 @@ else
     @testset "Fixed-size circumcenters and default radius" begin
         a2 = SA[1e8, -1e8]
         a3 = SA[1e8, -1e8, 1e8]
+        a4 = SA[1e8, -1e8, 1e8, -1e8]
+        b4 = a4 + SA[4, 0, 0, 0]
+        c4 = a4 + SA[0, 6, 0, 0]
+        d4 = a4 + SA[0, 0, 8, 0]
+        e4 = a4 + SA[0, 0, 0, 10]
         for (points, center, expected_r2) in (
             (SVector(a2, a2 + SA[4, 0], a2 + SA[0, 6]), a2 + SA[2, 3], 13.0),
             (SVector(a3, a3 + SA[4, 0, 0], a3 + SA[0, 6, 8]), a3 + SA[2, 3, 4], 29.0),
             (SVector(a3, a3 + SA[4, 0, 0], a3 + SA[0, 6, 0], a3 + SA[0, 0, 8]),
                 a3 + SA[2, 3, 4], 29.0),
+            (SVector(a4, b4, c4), a4 + SA[2, 3, 0, 0], 13.0),
+            (SVector(a4, b4, c4, d4), a4 + SA[2, 3, 4, 0], 29.0),
+            (SVector(a4, b4, c4, d4, e4), a4 + SA[2, 3, 4, 5], 54.0),
         )
             c, r2 = circumcenter_radius2(points)
             @test c == center
@@ -48,6 +56,10 @@ else
         end
         _, r2 = circumcenter_radius2(SVector(SA[-1.0, 0.0], SA[0.0, 0.0], SA[1.0, 0.0]))
         @test r2 == Inf
+        collinear = SVector(
+            SA[-1.0, 0.0, 0.0, 0.0], SA[0.0, 0.0, 0.0, 0.0], SA[1.0, 0.0, 0.0, 0.0],
+        )
+        @test last(circumcenter_radius2(collinear)) == Inf
 
         points = [SA[0.0, 2.0], SA[1.0, 0.0], SA[-2.0, 0.0], SA[0.0, 2.0], SA[0.0, 0.0]]
         @test _alpha_radius(points) === radius(points)

@@ -68,6 +68,28 @@ function circumcenter_radius2(pts::SVector{3,SVector{3,Float64}})
     return invoke(circumcenter_radius2, Tuple{Any}, pts)
 end
 
+function circumcenter_radius2(pts::SVector{N,SVector{4,Float64}}) where {N}
+    3 <= N <= 5 || return invoke(circumcenter_radius2, Tuple{Any}, pts)
+    # Solve in the affine span using displacements from the first vertex.
+    a = first(pts)
+    m = N - 1
+    displacements = SMatrix{4,m}(ntuple(Val(4m)) do i
+        vertex, axis = divrem(i - 1, 4)
+        pts[vertex + 2][axis + 1] - a[axis + 1]
+    end)
+    gram = transpose(displacements) * displacements
+    scale = maximum(abs, gram)
+    if 0x1p-450 <= scale <= 0x1p450
+        fact = lu(gram; check=false)
+        if minimum(abs, diag(fact.U)) > sqrt(eps(Float64)) * scale
+            offset = displacements * (fact \ (diag(gram) / 2))
+            r2 = sum(abs2, offset)
+            0 < r2 < Inf && return a + offset, r2
+        end
+    end
+    return invoke(circumcenter_radius2, Tuple{Any}, pts)
+end
+
 function circumcenter_radius2(pts::SVector{4,SVector{3,Float64}})
     sphere = _alpha_tetra_sphere(pts)
     isnothing(sphere) && return invoke(circumcenter_radius2, Tuple{Any}, pts)
@@ -213,10 +235,9 @@ end
 function _build_dims!(dicts, triangulation, points, ::Val{D}, verbose) where {D}
     verbose && (progbar = Progress(size(triangulation, 2); desc="Collecting $D-simplices... "))
     grades, facets = dicts[D + 1], dicts[D]
-    # A triangle can occur in multiple tetrahedra. Mark its first visit in
-    # the sign bit of its nonnegative squared radius and restore the grades
-    # before the descending grade pass.
-    deduplicate = D == 2 && size(triangulation, 1) > 3
+    # A proper face can occur in multiple maximal simplices. Mark its first
+    # visit in the sign bit and restore the grades before the descending pass.
+    deduplicate = 1 < D < size(triangulation, 1) - 1
     for face in eachcol(triangulation)
         for vertices in IterTools.subsets(face, Val(D + 1))
             σ = keytype(grades).(vertices)
