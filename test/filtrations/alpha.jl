@@ -132,6 +132,24 @@ else
         @test all(isempty, dicts)
     end
 
+    @testset "Alpha native connectivity and largest sorted simplex" begin
+        PH = TDARipserer
+        for rows in (3, 4, 5)
+            cells = rand(MersenneTwister(881 + rows), Int32(1):Int32(300), rows, 13)
+            expected = copy(cells)
+            for cell in eachcol(expected)
+                sort!(cell; rev=true)
+            end
+            @test PH._alpha_sort_connectivity!(cells, Val(rows)) == Tuple(maximum(eachcol(expected)))
+            @test cells == expected
+        end
+        points = [SA[x / 4, y / 2, 1.0z] for x in 1:4 for y in 1:5 for z in 1:6]
+        shuffle!(MersenneTwister(1378), points)
+        snapshot = copy(points)
+        @test PH._alpha_triangulation(points) == PH.delaunay(PH.to_matrix(points))
+        @test points == snapshot
+    end
+
     @testset "Complete Alpha Cartesian grid certificate" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]

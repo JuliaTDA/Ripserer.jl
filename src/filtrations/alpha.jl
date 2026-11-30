@@ -595,18 +595,38 @@ function _alpha_has_missing_sites(points, triangulation)
 end
 
 function _alpha_triangulation(points::Vector{SVector{3,Float64}})
-    coordinates = to_matrix(points)
-    triangulation = delaunay(coordinates)
+    isempty(points) && return delaunay(to_matrix(points))
+    triangulation = delaunay(points)
     _alpha_has_missing_sites(points, triangulation) || return triangulation
     # QbB rescales the lifted coordinates, preserving the Delaunay problem
     # while improving the precision of the hull on thin clouds.
     scaled = try
-        delaunay(coordinates, "qhull d Qt QbB Qc Qz")
+        delaunay(points, "qhull d Qt QbB Qc Qz")
     catch e
         e isa ErrorException || rethrow()
         return triangulation
     end
     return _alpha_has_missing_sites(points, scaled) ? triangulation : scaled
+end
+
+# Normalize Qhull's columns and find the largest cell in one pass.
+# The fixed-size tuples avoid a view and a dynamic sort for every cell.
+function _alpha_sort_connectivity!(triangulation, ::Val{D}) where {D}
+    if D in (3,4) && !isempty(triangulation)
+        largest = ntuple(_ -> typemin(eltype(triangulation)), Val(D))
+        @inbounds for j in axes(triangulation, 2)
+            vertices = TupleTools.sort(ntuple(i -> triangulation[i,j], Val(D)); rev=true)
+            for i in 1:D
+                triangulation[i,j] = vertices[i]
+            end
+            largest = max(largest, vertices)
+        end
+        return largest
+    end
+    for simplex in eachcol(triangulation)
+        sort!(simplex; rev=true, alg=InsertionSort)
+    end
+    return Tuple(maximum(eachcol(triangulation)))
 end
 
 function _fix_dim!(dicts, threshold, ::Val{D}, verbose) where {D}
@@ -705,12 +725,10 @@ function alpha_simplices(points, threshold, verbose, ::Type{I}) where {I}
     @prog_print verbose "Building triangulation... "
     geometry = _alpha_intrinsic_geometry(_alpha_geometry(points))
     triangulation = _alpha_triangulation(geometry)
-    for simplex in eachcol(triangulation)
-        sort!(simplex; rev=true, alg=InsertionSort)
-    end
+    largest = _alpha_sort_connectivity!(triangulation, Val(size(triangulation, 1)))
     @prog_println verbose "done."
 
-    largest_face = I.(Tuple(maximum(eachcol(triangulation))))
+    largest_face = I.(largest)
     index_overflow_check(largest_face)
 
     dim = length(points[1])
