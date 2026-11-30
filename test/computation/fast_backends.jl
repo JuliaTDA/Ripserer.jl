@@ -1703,7 +1703,9 @@ end
     wide_links = PH._CubicalLinkWords(wide.words)
     wide_reps = PH._CubicalRowRepresentatives(wide, wide_links)
     narrow_max = 2 * Int(PH._CUBICAL_GRADE_MASK) - 1
-    for id in (0, 1, narrow_max, narrow_max + 2, PH._CUBICAL_WIDE_REDIRECT_MAX)
+    previous_wide_max = (1 << 28) - 3
+    for id in (0, 1, narrow_max, narrow_max + 2, previous_wide_max, previous_wide_max + 2,
+               PH._CUBICAL_WIDE_REDIRECT_MAX)
         code = PH._cubical_redirect_value(wide, id)
         wide[1] = code
         wide_links[1] = UInt8(6) | PH._cubical_redirect_link(wide, code)
@@ -1724,4 +1726,26 @@ end
     before = copy(words)
     @test PH._cubical_resolved_rows(columns, packed, links, offsets, size(f.cubemap, 1), 5) === nothing
     @test words == before
+end
+
+
+@testset "Cubical link unpacking preserves shared square IDs" begin
+    shape = (5, 7, 9)
+    n = prod(shape)
+    words = Vector{UInt32}(undef, n)
+    expected_grades = similar(words)
+    expected_links = zeros(UInt8, n)
+    for (i, location) in enumerate(CartesianIndices(shape))
+        dimension = count(iseven, Tuple(location))
+        if dimension in (1, 2)
+            expected_grades[i] = UInt32(i)
+            expected_links[i] = UInt8(mod(19i, 64))
+            words[i] = expected_grades[i] | (UInt32(expected_links[i]) << PH._CUBICAL_LINK_SHIFT)
+        else
+            # A shared row ID may use the bits otherwise reserved for links.
+            words[i] = expected_grades[i] = (UInt32(1) << 28) + UInt32(i)
+        end
+    end
+    @test PH._unpack_cubical_links!(words, shape) == expected_links
+    @test words == expected_grades
 end

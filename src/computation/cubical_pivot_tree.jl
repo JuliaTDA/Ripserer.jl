@@ -330,8 +330,10 @@ end
 
 # Square links use only three bits for their apparent-pair direction.
 const _CUBICAL_ROW_REDIRECT = UInt8(0x20)
-const _CUBICAL_ROW_REDIRECT_HIGH = UInt8(0x08)
-const _CUBICAL_WIDE_REDIRECT_MAX = (1 << 28) - 3
+# A redirect can also reuse the retained-row flag: the redirect flag
+# already distinguishes that state.
+const _CUBICAL_ROW_REDIRECT_HIGH = UInt8(0x18)
+const _CUBICAL_WIDE_REDIRECT_MAX = (1 << 29) - 3
 const _CUBICAL_ROW_RETAINED = UInt8(0x10)
 const _CUBICAL_ROW_RESOLVED = _CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_RETAINED
 
@@ -803,18 +805,39 @@ function _cubical_middle_tree(filtration::Cubical{3,T}, cutoff, verbose, primal,
     return _cubical_materialize_middle(result, output, levels, shape)
 end
 
+function _unpack_cubical_links!(grades, shape)
+    sx, sy, sz = shape
+    links = zeros(UInt8, length(grades))
+    # Vertex and top-cell slots can already hold the sorted square IDs.
+    # Only edges and squares carry links or grades used by the reducer.
+    @inbounds for z in 1:sz, y in 1:sy
+        even_axes = Int(iseven(y)) + Int(iseven(z))
+        first = iszero(even_axes) ? 2 : 1
+        step = even_axes == 1 ? 1 : 2
+        base = sx * ((y - 1) + sy * (z - 1))
+        @simd for x in first:step:sx
+            i = base + x
+            word = grades[i]
+            links[i] = word >>> _CUBICAL_LINK_SHIFT
+            grades[i] = word & _CUBICAL_GRADE_MASK
+        end
+    end
+    return links
+end
+
 function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, dual, keys, levels, output)
     grades = vec(filtration.cubemap)
     reuse = keys isa _CubicalRankKeys{true}
     R = reuse ? UInt32 : Int32
     parallel = _cubical_parallel_volume(filtration)
     width = reuse ? size(filtration.cubemap, 1) : nothing
-    # Assemble columns first while all remaining square ranks fit the packed map.
+    # Assemble columns first when the packed words can hold either every
+    # square rank or the temporary redirects used to reach only live rows.
+    packed_ranks = _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
+    needs_wide = length(grades) > 2 * Int(_CUBICAL_GRADE_MASK) - 1
+    packed_wide = needs_wide && length(grades) <= _CUBICAL_WIDE_REDIRECT_MAX
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK &&
-            length(filtration.data) >= (1 << 18) &&
-            _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
-        needs_wide = length(grades) > 2 * Int(_CUBICAL_GRADE_MASK) - 1
-        packed_wide = needs_wide && length(grades) <= _CUBICAL_WIDE_REDIRECT_MAX
+            length(filtration.data) >= (1 << 18) && (packed_ranks || packed_wide)
         row_grades = packed_wide ? _CubicalGradeWords{true}(grades) : _CubicalGradeWords(grades)
         plan = _cubical_columns_in_cell_order(
             filtration, primal, dual, row_grades, keys, _CubicalLinkWords(grades)
@@ -825,16 +848,12 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
             # A redirected square can also use the spare bit beside its
             # direction. Larger maps still need separate links.
             if needs_wide && !packed_wide
-                links = Vector{UInt8}(undef, length(grades))
-                @inbounds @simd for i in eachindex(grades)
-                    word = grades[i]
-                    links[i] = word >>> _CUBICAL_LINK_SHIFT
-                    grades[i] = word & _CUBICAL_GRADE_MASK
-                end
+                links = _unpack_cubical_links!(grades, size(filtration.cubemap))
                 row_grades = grades
                 plan = (columns, links, offsets)
             end
-            resolved = _cubical_resolved_rows(columns, row_grades, links, offsets, width, nvertices ÷ 2)
+            search_limit = min(nvertices ÷ 2, Int(_CUBICAL_GRADE_MASK))
+            resolved = _cubical_resolved_rows(columns, row_grades, links, offsets, width, search_limit)
             if resolved !== nothing
                 rows, pivots, supports = resolved
                 return _reduce_cubical_projected_columns(
@@ -844,6 +863,11 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
             end
         end
         rows = _cubical_ordered_squares(filtration, dual, row_grades, keys, nothing, Val(true))
+        if row_grades isa _CubicalGradeWords && length(rows) > _CUBICAL_GRADE_MASK
+            links = _unpack_cubical_links!(grades, size(filtration.cubemap))
+            row_grades = grades
+            plan = (columns, links, offsets)
+        end
         return _reduce_cubical_middle_tree(
             filtration, cutoff, verbose, primal, dual, keys, levels, output,
             row_grades, plan, rows, row_grades, width

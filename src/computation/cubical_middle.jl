@@ -189,7 +189,8 @@ function _cubical_columns_in_cell_order(
     n = length(filtration.data)
     reachable = keys isa _CubicalRankKeys{true} && !_cubical_parallel_volume(filtration) &&
                 length(grades) <= typemax(Int32) >>> 2 &&
-                _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
+                (grades isa _CubicalGradeWords{true} ||
+                 _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK)
     if n >= (1 << 22)
         if reachable
             columns = _CubicalAdaptiveColumns(Int32[], nothing, n ÷ 16, keys)
