@@ -169,6 +169,10 @@ function _cubical_shared_square_ids(grades, count, shape, vertex_shape)
         _cubical_grid_slots(nx - 1, ny - 1, sx, sy, sx * sy + sx + 2))
 end
 
+function _cubical_shared_square_ids(grades::_CubicalGradeWords, count, shape, vertex_shape)
+    return _cubical_shared_square_ids(grades.words, count, shape, vertex_shape)
+end
+
 Base.length(rows::_CubicalSquareList) = rows.count
 
 @inline function _cubical_square_list_slot(rows::_CubicalSquareList, i)
@@ -320,6 +324,109 @@ function _cubical_ordered_squares(filtration, dual, grades, keys, ranks, ::Val{S
         end
     end
     return ids
+end
+
+# Square links use only three bits for their apparent-pair direction.
+const _CUBICAL_ROW_REDIRECT = UInt8(0x20)
+const _CUBICAL_ROW_RETAINED = UInt8(0x10)
+const _CUBICAL_ROW_RESOLVED = _CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_RETAINED
+
+struct _CubicalRowRepresentatives
+    grades::_CubicalGradeWords
+    links::_CubicalLinkWords
+end
+
+@inline _cubical_rank_slot(::_CubicalRowRepresentatives, face) = face
+
+@inline function Base.getindex(rows::_CubicalRowRepresentatives, face::Integer)
+    return iszero(rows.links[face] & _CUBICAL_ROW_REDIRECT) ? face : rows.grades[face]
+end
+
+@inline function _unresolved_cubical_cofacet(links, edge, mask, offsets)
+    @inbounds while !iszero(mask)
+        direction = trailing_zeros(mask)
+        mask &= mask - UInt8(1)
+        face = edge + offsets[direction + 1]
+        iszero(links[face] & _CUBICAL_ROW_RESOLVED) && return face
+    end
+    return 0
+end
+
+function _resolve_cubical_dependencies!(rows, retained, redirects, stack, offsets, limit)
+    grades, links = rows.grades, rows.links
+    @inbounds while !isempty(stack)
+        length(stack) + length(redirects) + length(retained) <= limit || return false
+        face = last(stack)
+        direction = links[face]
+        first = second = third = Int32(0)
+        if !iszero(direction)
+            edge = face - offsets[direction]
+            mask = links[edge] & ~(UInt8(1) << (direction - 1))
+            next = _unresolved_cubical_cofacet(links, edge, mask, offsets)
+            if !iszero(next)
+                push!(stack, next)
+                continue
+            end
+            first, second, third = _cubical_projected_support(rows, links, offsets, face, direction)
+        end
+        if !iszero(direction) && iszero(third) && (iszero(first) || iszero(second))
+            push!(redirects, face)
+            grades[face] = first | second
+            links[face] = direction | _CUBICAL_ROW_REDIRECT
+        else
+            push!(retained, face)
+            links[face] = direction | _CUBICAL_ROW_RETAINED
+        end
+        pop!(stack)
+    end
+    return true
+end
+
+function _cubical_resolved_rows(columns, grades, links, offsets, width, limit)
+    retained, redirects, stack = Int32[], Int32[], Int32[]
+    representatives = _CubicalRowRepresentatives(grades, links)
+    for edge in columns
+        mask = links[edge]
+        while !iszero(mask)
+            next = _unresolved_cubical_cofacet(links, edge, mask, offsets)
+            iszero(next) && break
+            push!(stack, next)
+            if !_resolve_cubical_dependencies!(representatives, retained, redirects, stack, offsets, limit)
+                for face in redirects
+                    grades[face] = _cubical_middle_death_grade(grades, face, width)
+                    links[face] &= ~_CUBICAL_ROW_REDIRECT
+                end
+                for face in retained
+                    links[face] &= ~_CUBICAL_ROW_RETAINED
+                end
+                return nothing
+            end
+        end
+    end
+
+    ordered = UInt64[(UInt64(grades[face]) << 32) | UInt64(~UInt32(face)) for face in retained]
+    sort!(ordered)
+    @inbounds for i in eachindex(retained)
+        face = retained[i] = ~(ordered[i] % UInt32)
+        grades[face] = i
+        links[face] &= ~_CUBICAL_ROW_RETAINED
+    end
+    @inbounds for face in redirects
+        representative = grades[face]
+        grades[face] = iszero(representative) ? 0 : grades[representative]
+        links[face] &= ~_CUBICAL_ROW_REDIRECT
+    end
+
+    pivots = zeros(Int32, length(retained))
+    supports = NTuple{3,Int32}[]
+    @inbounds for (id, face) in enumerate(retained)
+        direction = links[face]
+        if !iszero(direction)
+            push!(supports, _cubical_projected_support(grades, links, offsets, face, direction))
+            pivots[id] = -length(supports)
+        end
+    end
+    return retained, pivots, supports
 end
 
 @inline function _cubical_projected_support(ranks, links, offsets, row, direction)
@@ -672,6 +779,30 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
     R = reuse ? UInt32 : Int32
     parallel = _cubical_parallel_volume(filtration)
     width = reuse ? size(filtration.cubemap, 1) : nothing
+    if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK &&
+            (1 << 18) <= length(filtration.data) < (1 << 22)
+        packed = _CubicalGradeWords(grades)
+        plan = _cubical_columns_in_cell_order(
+            filtration, primal, dual, packed, keys, _CubicalLinkWords(grades)
+        )
+        columns, links, offsets = plan
+        nvertices = length(filtration.data)
+        if length(columns) <= nvertices ÷ 16
+            resolved = _cubical_resolved_rows(columns, packed, links, offsets, width, nvertices ÷ 2)
+            if resolved !== nothing
+                rows, pivots, supports = resolved
+                return _reduce_cubical_projected_columns(
+                    filtration, cutoff, verbose, keys, levels, output, packed,
+                    columns, links, offsets, rows, packed, width, pivots, supports, 0
+                )
+            end
+        end
+        rows = _cubical_ordered_squares(filtration, dual, packed, keys, nothing, Val(true))
+        return _reduce_cubical_middle_tree(
+            filtration, cutoff, verbose, primal, dual, keys, levels, output,
+            packed, plan, rows, packed, width
+        )
+    end
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK
         rows = _cubical_ordered_squares(filtration, dual, grades, keys, nothing, Val(true))
         if length(rows) <= _CUBICAL_GRADE_MASK
@@ -744,6 +875,16 @@ function _reduce_cubical_middle_tree!(
         K = isnothing(keys) ? Int : _cubical_key_type(keys)
         return _cubical_middle(filtration, cutoff, verbose, primal, dual, keys, K, levels, output)
     end
+    return _reduce_cubical_projected_columns(
+        filtration, cutoff, verbose, keys, levels, output, grades, columns, links,
+        offsets, rows, ranks, width, pivots, supports, row_offset
+    )
+end
+
+function _reduce_cubical_projected_columns(
+    filtration, cutoff, verbose, keys, levels, output, grades, columns, links,
+    offsets, rows, ranks, width, pivots, supports, row_offset
+)
     tree = _CubicalPivotTree(length(pivots))
     # At zero cutoff, rank equality determines zero persistence. Collect
     # cell IDs and exact ranks so the reducer can release its workspace before

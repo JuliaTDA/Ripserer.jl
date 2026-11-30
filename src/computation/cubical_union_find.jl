@@ -1050,6 +1050,48 @@ end
     return 1 + unsafe_trunc(Int, (Float64(value) - lo) * scale)
 end
 
+function _sort_cubical_grade_bucket!(words, scratch, counts, first, last, ::Val{Bits}) where {Bits}
+    @inbounds begin
+        low = high = words[first] >>> 32
+        for i in (first + 1):last
+            prefix = words[i] >>> 32
+            low = min(low, prefix)
+            high = max(high, prefix)
+        end
+        # The bucket fill preserves cell order within each grade prefix.
+        # A stable pass can ignore the low 32 bits containing cell IDs.
+        remaining = 64 - leading_zeros(low ⊻ high)
+        start, stop = first, 1
+        input, output = words, scratch
+        n = last - first + 1
+        digit_mask = UInt64((1 << Bits) - 1)
+        for shift in 32:Bits:(31 + remaining)
+            fill!(counts, 0)
+            for i in start:(start+n-1)
+                digit = Int((input[i] >>> shift) & digit_mask) + 1
+                counts[digit] += 1
+            end
+            next = stop
+            for i in eachindex(counts)
+                count = counts[i]
+                counts[i] = next
+                next += count
+            end
+            for i in start:(start+n-1)
+                word = input[i]
+                digit = Int((word >>> shift) & digit_mask) + 1
+                index = counts[digit]
+                output[index] = word
+                counts[digit] = index + 1
+            end
+            input, output = output, input
+            start, stop = stop, start
+        end
+        input === words || copyto!(words, first, scratch, 1, n)
+    end
+    return nothing
+end
+
 function _cubical_vertex_order(values, lo, hi)
     bins = 32
     first_grade = Float64(lo)
@@ -1081,10 +1123,15 @@ function _cubical_vertex_order(values, lo, hi)
         positions[bucket] = slot + 1
     end
     scratch = Vector{UInt64}(undef, largest)
+    offsets = zeros(Int, 256)
     @inbounds for bucket in eachindex(ends)
         last = ends[bucket]
         first = last - counts[bucket] + 1
-        first < last && sort!(view(words, first:last); scratch)
+        if last - first >= 63
+            _sort_cubical_grade_bucket!(words, scratch, offsets, first, last, Val(8))
+        elseif first < last
+            sort!(view(words, first:last); scratch)
+        end
     end
     # Equal prefixes can span bucket boundaries. Resolve them together
     # against the original grades to keep their ranks exact.

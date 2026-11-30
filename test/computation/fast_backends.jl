@@ -350,6 +350,27 @@ end
     end
 end
 
+@testset "Cubical row redirects preserve chains, ties and rollback" begin
+    grades = PH._CubicalGradeWords(zeros(UInt32, 125))
+    links = PH._CubicalLinkWords(grades.words)
+    offsets = (-25, -5, -1, 1, 5, 25)
+    links[62], links[22] = 0x12, 0x10
+    links[67], links[68] = 0x03, 0x2c
+    links[69], links[64] = 0x05, 0x30
+    grades[57] = grades[66] = grades[67] = grades[68] = 1
+    grades[69] = grades[70] = 2
+    grades[89] = grades[93] = 3
+    original = copy(grades.words)
+    @test isnothing(PH._cubical_resolved_rows(Int32[62, 22], grades, links, offsets, 5, 5))
+    @test grades.words == original
+    rows, pivots, supports = PH._cubical_resolved_rows(Int32[62], grades, links, offsets, 5, 5)
+    @test rows == Int32[67, 57, 93, 89]
+    @test pivots == Int32[-1, 0, 0, 0]
+    @test supports == [(Int32(4), Int32(3), Int32(0))]
+    @test grades[69] == grades[89] == 4
+    @test links[64] == 0x30 && links[67] == 0x03 && links[69] == 0x05
+end
+
 @testset "Compact cubical reduction tails" begin
     tree = PH._CubicalPivotTree(4200)
     reduced = Int32[]
