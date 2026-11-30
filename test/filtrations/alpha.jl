@@ -113,6 +113,34 @@ else
         @test old.nzval == packed.nzval
     end
 
+    @testset "Descending Alpha grades in higher dimensions" begin
+        PH = TDARipserer
+        rng = MersenneTwister(3801)
+        for (d, I) in ((4, Int), (5, Int128), (6, Int))
+            points = [SVector{d}(rand(rng, d)) for _ in 1:36]
+            triangulation = PH._alpha_triangulation(points)
+            PH._alpha_sort_connectivity!(triangulation, Val(d + 1))
+            expected = [Dict{I,Float64}() for _ in 0:d]
+            actual = [Dict{I,Float64}() for _ in 0:d]
+            PH._alpha_build_grades!(expected, triangulation, points, false)
+            for k in d:-1:1
+                PH._fix_dim!(expected, Inf, Val(k), false)
+            end
+            @test PH._alpha_highdim_grades!(actual, triangulation, points)
+            @test isequal(actual, expected)
+        end
+
+        origin = SA[0.0, 0.0, 0.0, 0.0]
+        points = [origin, SA[1.0, 0.0, 0.0, 0.0], SA[0.0, 1.0, 0.0, 0.0],
+                  SA[0.0, 0.0, 1.0, 0.0], SA[0.0, 0.0, 0.0, 1.0], fill(origin, 4)...]
+        triangulation = Int32[5 9; 4 8; 3 7; 2 6; 1 1]
+        grades = [Dict{Int,Float64}() for _ in 0:4]
+        grades[1][1] = 0
+        @test !PH._alpha_highdim_grades!(grades, triangulation, points)
+        @test grades[1] == Dict(1 => 0.0)
+        @test all(isempty, grades[2:end])
+    end
+
     @testset "Cartesian Alpha grades keep the Qhull simplices" begin
         PH = TDARipserer
         for exponent in (-18, 0, 7), scales in (SA[1.0,1.0,1.0], SA[1.0,2.0,8.0], SA[4.0,8.0,1.0])

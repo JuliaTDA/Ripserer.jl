@@ -68,13 +68,13 @@ function circumcenter_radius2(pts::SVector{3,SVector{3,Float64}})
     return invoke(circumcenter_radius2, Tuple{Any}, pts)
 end
 
-function circumcenter_radius2(pts::SVector{N,SVector{4,Float64}}) where {N}
-    3 <= N <= 5 || return invoke(circumcenter_radius2, Tuple{Any}, pts)
+function circumcenter_radius2(pts::SVector{N,SVector{D,Float64}}) where {N,D}
+    4 <= D <= 6 && 3 <= N <= D + 1 || return invoke(circumcenter_radius2, Tuple{Any}, pts)
     # Solve in the affine span using displacements from the first vertex.
     a = first(pts)
     m = N - 1
-    displacements = SMatrix{4,m}(ntuple(Val(4m)) do i
-        vertex, axis = divrem(i - 1, 4)
+    displacements = SMatrix{D,m}(ntuple(Val(D * m)) do i
+        vertex, axis = divrem(i - 1, D)
         pts[vertex + 2][axis + 1] - a[axis + 1]
     end)
     gram = transpose(displacements) * displacements
@@ -261,6 +261,67 @@ function _build_dims!(dicts, triangulation, points, ::Val{D}, verbose) where {D}
         end
     end
     return nothing
+end
+
+# Store the smallest squared grade of the immediate cofaces. A negative sign
+# records that an opposite vertex blocks the face's circumsphere.
+@inline function _alpha_record_facets!(facets, points, simplex::NTuple{N}, r2) where {N}
+    for i in 1:N
+        face = TupleTools.deleteat(simplex, i)
+        id = index(face)
+        previous = get(facets, id, Inf)
+        blocked = signbit(previous) || _alpha_inside(points[SVector(face)], points[simplex[i]])
+        bound = min(r2, abs(previous))
+        facets[id] = blocked ? -bound : bound
+    end
+    return nothing
+end
+
+_alpha_finish_faces!(dicts, points, ::Val{1}) = true
+function _alpha_finish_faces!(dicts, points, ::Val{N}) where {N}
+    grades = dicts[N]
+    for (id, bound) in grades
+        simplex = _vertices(id, Val(N))
+        r2 = abs(bound)
+        # Coface grades are already final. A blocked face inherits their
+        # minimum, while a Gabriel face can enter at its own radius.
+        if !signbit(bound)
+            _, own = circumcenter_radius2(points[SVector(simplex)])
+            isfinite(own) || return false
+            r2 = min(r2, own)
+        end
+        grades[id] = 2 * sqrt(r2)
+        N > 2 && _alpha_record_facets!(dicts[N - 1], points, simplex, r2)
+    end
+    return _alpha_finish_faces!(dicts, points, Val(N - 1))
+end
+
+function _alpha_maximal_grades!(dicts, triangulation, points, ::Val{N}) where {N}
+    grades = dicts[N]
+    sizehint!(grades, size(triangulation, 2))
+    I = keytype(grades)
+    for face in eachcol(triangulation)
+        simplex = ntuple(i -> I(face[i]), Val(N))
+        _, r2 = circumcenter_radius2(points[SVector(simplex)])
+        isfinite(r2) || return false
+        grades[index(simplex)] = 2 * sqrt(r2)
+        _alpha_record_facets!(dicts[N - 1], points, simplex, r2)
+    end
+    return true
+end
+
+_alpha_highdim_grades!(dicts, triangulation, points) = false
+function _alpha_highdim_grades!(dicts, triangulation, points::Vector{SVector{D,Float64}}) where {D}
+    4 <= D <= 6 && size(triangulation, 1) == D + 1 || return false
+    if _alpha_maximal_grades!(dicts, triangulation, points, Val(D + 1)) &&
+            _alpha_finish_faces!(dicts, points, Val(D))
+        return true
+    end
+    # Discard partial grades before the general construction handles degeneracy.
+    for i in 2:length(dicts)
+        empty!(dicts[i])
+    end
+    return false
 end
 
 function _alpha_tetrahedra!(dicts, triangulation, points, verbose)
@@ -872,6 +933,7 @@ function alpha_simplices(points, threshold, verbose, ::Type{I}) where {I}
         _alpha_cartesian_grades!(dicts, triangulation, geometry) && return dicts
         _alpha_fused_grades!(dicts, triangulation, geometry) && return dicts
     end
+    !verbose && _alpha_highdim_grades!(dicts, triangulation, geometry) && return dicts
     _alpha_build_grades!(dicts, triangulation, geometry, verbose)
     if verbose
         progbar = Progress(dim; desc="Fixing birth times...     ")
