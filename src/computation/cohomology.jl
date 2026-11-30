@@ -22,7 +22,9 @@ function CoboundaryMatrix{I}(
     S = eltype(columns_to_reduce)
     C = simplex_type(filtration, dim(S) + 1)
     if I
-        reduced = ReducedMatrix{C,T,S}()
+        packed = apparent_pairs isa Union{_RipsApparentPairs,_RipsCoboundaryIndex} &&
+            filtration isa EdgeCollapsedRips
+        reduced = ReducedMatrix{C,T,S}(packed ? index_type(C) : C)
         buffer = Chain{T,S}()
     else
         reduced = ReducedMatrix{C,T,C}()

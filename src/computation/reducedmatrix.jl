@@ -8,18 +8,23 @@ into a `Chain` of type `C`.
     This type does no input validation. Doing things like adding columns that already exist
     is undefined.
 """
-struct ReducedMatrix{I<:AbstractCell,F,S,C<:Chain{F,S}}
-    column_index::Dict{I,Int}
+struct ReducedMatrix{I<:AbstractCell,F,S,C<:Chain{F,S},K}
+    column_index::Dict{K,Int}
     indices::Vector{Int}
     values::C
 
-    function ReducedMatrix{I,F,S}() where {I,F,S}
-        column_index = Dict{S,Int}()
+    function ReducedMatrix{I,F,S}(::Type{K}=I) where {I,F,S,K}
+        column_index = Dict{K,Int}()
         indices = Int[1]
         values = Chain{F,S}()
-        return new{I,F,S,typeof(values)}(column_index, indices, values)
+        return new{I,F,S,typeof(values),K}(column_index, indices, values)
     end
 end
+
+# Simplex identity within a dimension is its absolute index. Packed Rips
+# matrices can omit the grade from the keys while retaining it in each chain.
+_reduced_key(::Dict, simplex) = simplex
+_reduced_key(::Dict{<:Integer}, simplex) = index(simplex)
 
 function Base.sizehint!(matrix::ReducedMatrix, size)
     sizehint!(matrix.column_index, size)
@@ -34,24 +39,25 @@ function Base.setindex!(matrix::ReducedMatrix, column::Chain, simplex)
     if n > 0
         append!(matrix.values, column)
         push!(matrix.indices, matrix.indices[end] + n)
-        matrix.column_index[simplex] = length(matrix.indices) - 1
+        key = _reduced_key(matrix.column_index, simplex)
+        matrix.column_index[key] = length(matrix.indices) - 1
     end
     return column
 end
 
 Base.length(matrix::ReducedMatrix) = length(matrix.indices) - 1
 function Base.haskey(matrix::ReducedMatrix{I}, simplex::I) where {I}
-    return haskey(matrix.column_index, simplex)
+    return haskey(matrix.column_index, _reduced_key(matrix.column_index, simplex))
 end
 function Base.haskey(matrix::ReducedMatrix{I}, element::AbstractChainElement{I}) where {I}
-    return haskey(matrix.column_index, simplex(element))
+    return haskey(matrix, simplex(element))
 end
 
 function Base.getindex(matrix::ReducedMatrix{S}, element::AbstractChainElement{S}) where {S}
     return matrix[simplex(element)]
 end
 function Base.getindex(matrix::ReducedMatrix{S}, simplex::S) where {S}
-    index = get(matrix.column_index, simplex, 0)
+    index = get(matrix.column_index, _reduced_key(matrix.column_index, simplex), 0)
     if index == 0
         from = 0
         to = -1
@@ -79,7 +85,8 @@ function bulk_insert!(matrix::ReducedMatrix{<:Any,F,S}, pairs) where {F,S}
     @inbounds for (i, (σ, τ)) in enumerate(pairs)
         matrix.indices[n_indices + i] = last_index + i
         matrix.values[n_values + i] = ChainElement{S,F}(σ, sign(τ))
-        matrix.column_index[abs(τ)] = n_indices + i - 1
+        key = _reduced_key(matrix.column_index, abs(τ))
+        matrix.column_index[key] = n_indices + i - 1
     end
     return matrix
 end

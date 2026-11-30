@@ -68,3 +68,21 @@ for F in (Mod{2}, Mod{3}, Mod{257}, Rational{Int})
         end
     end
 end
+
+@testset "Packed Rips pivot keys preserve simplex identity" begin
+    for J in (Int64, Int128)
+        C = Simplex{3,Float32,J}
+        S = Simplex{2,Float32,J}
+        first_pivot = C(J(1) << (8sizeof(J) - 3), 2f0)
+        second_pivot = C(index(first_pivot) + one(J), 3f0)
+        first_face = S(4, 1f0)
+        second_face = S(7, 2f0)
+        matrix = @inferred ReducedMatrix{C,Mod{2},S}(J)
+        matrix[first_pivot] = Chain{Mod{2},S}([first_face])
+        bulk_insert!(matrix, [(second_face, -second_pivot)])
+        @test matrix[C(-index(first_pivot), 5f0)] == Chain{Mod{2},S}([first_face])
+        @test matrix[second_pivot] == Chain{Mod{2},S}([second_face])
+        @test haskey(matrix, ChainElement{C,Mod{2}}(-second_pivot))
+        @test !haskey(matrix, C(index(second_pivot) + one(J), 3f0))
+    end
+end
