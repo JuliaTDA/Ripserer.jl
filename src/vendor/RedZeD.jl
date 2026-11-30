@@ -269,7 +269,7 @@ end
 # xslot = slot of x, the simplex active enumeration is run on
 # beneficial to run before coface_ready to avoid the expensive check that x is the youngest face when possible too
 
-@inline function seeded_is_noop(sd::SetDict, xslot::SlotT, seeds::Vector{SlotT})::Bool
+@inline function seeded_is_noop(sd::SetDict, xslot::SlotT, seeds)::Bool
     cnt = 0
     f = RankT(0)
     if xslot != 0
@@ -689,6 +689,23 @@ function sort_slice!(diam::Vector{ValueT}, verts::Vector{Int32}, vpc::Int,
     return nothing
 end
 
+# Tiny edge buckets are common. Insertion sort the two flat arrays
+# together and compare endpoint pairs in the same colexicographic order.
+function sort_small_edges!(diam, verts, a, b)
+    @inbounds for i in (a + 1):b
+        d, lo, hi = diam[i], verts[2i - 1], verts[2i]
+        j = i - 1
+        while j >= a
+            dj, lj, hj = diam[j], verts[2j - 1], verts[2j]
+            (dj > d || (dj == d && (hj > hi || (hj == hi && lj > lo)))) || break
+            diam[j + 1], verts[2j + 1], verts[2j + 2] = dj, lj, hj
+            j -= 1
+        end
+        diam[j + 1], verts[2j + 1], verts[2j + 2] = d, lo, hi
+    end
+    return nothing
+end
+
 # direct sort for n<=32, depth >=5, or if dim_dim==dim_max
 # comparison sort used when n>32, else insertion sort
 function sort_slice_small!(diam::Vector{ValueT}, verts::Vector{Int32}, vpc::Int,
@@ -696,6 +713,7 @@ function sort_slice_small!(diam::Vector{ValueT}, verts::Vector{Int32}, vpc::Int,
                            use_comparison_sort::Bool)
     n = b - a + 1
     n <= 1 && return nothing
+    vpc == 2 && !use_comparison_sort && return sort_small_edges!(diam, verts, a, b)
     length(sc.skv) < n && resize!(sc.skv, n)
     length(sc.sdbuf) < n && resize!(sc.sdbuf, n)
     length(sc.svbuf) < n * vpc && resize!(sc.svbuf, n * vpc)
@@ -1043,11 +1061,13 @@ mutable struct SeedState
     seenbits::Vector{UInt64} # same info as a bitset to make step 2 subtraction fast
     verts::Vector{Int32} # set of candidate vertices
     seedlists::Vector{Vector{SlotT}} # R-set slots of the face-sharing actives
+    edge_seeds::Vector{NTuple{2,SlotT}}
 end
 
-function SeedState(nv::Int, words::Int)
+function SeedState(nv::Int, words::Int, edges::Bool)
     return SeedState(fill(false, nv), zeros(UInt64, words), Int32[],
-                     [SlotT[] for _ in 1:nv])
+                     edges ? Vector{SlotT}[] : [SlotT[] for _ in 1:nv],
+                     edges ? fill((SlotT(0), SlotT(0)), nv) : NTuple{2,SlotT}[])
 end
 
 function reset_seeds!(s::SeedState)
@@ -1259,16 +1279,15 @@ end
 end
 
 # advance rbits to new radius r
-function advance_rbits!(st::RState, r::ValueT)
+function advance_rbits!(st::RState, r::ValueT, last::Int=st.edges.count)
     lv = st.edges
     dm = lv.diam
     vt = lv.verts
     p = st.rptr
-    cnt = lv.count
     rb = st.rbits
     rlo = st.rlo
     rhi = st.rhi
-    @inbounds while p <= cnt && dm[p] <= r
+    @inbounds while p <= last && dm[p] <= r
         i = Int(vt[2 * p - 1])
         j = Int(vt[2 * p])
         wj = (j >> 6) + 1
@@ -1403,9 +1422,74 @@ function has_leftover_coface!(st::RState, xverts::Vector{Int32}, m::Int, xidx::C
     return false
 end
 
+function collect_edge_candidates!(st::RState, verts::Vector{Int32})
+    s = st.seeds
+    seeds = s.edge_seeds
+    @inbounds for w in s.verts
+        seeds[w + 1] = (SlotT(0), SlotT(0))
+        s.seenbits[(Int(w) >> 6) + 1] = 0
+    end
+    empty!(s.verts)
+    ar = st.act
+    @inbounds for side in 1:2
+        v = Int(verts[3 - side])
+        other = Int(verts[side]) + 1
+        list = fs_get(ar.face_slot, v)
+        iszero(list) && continue
+        neighbors = ar.lw[list]
+        slots = ar.ls[list]
+        for t in eachindex(neighbors)
+            w = neighbors[t]
+            word = (Int(w) >> 6) + 1
+            bit = UInt64(1) << (Int(w) & 63)
+            iszero(st.rbits[word, other] & bit) && continue
+            first = seeds[w + 1][1]
+            if iszero(first)
+                seeds[w + 1] = (slots[t], SlotT(0))
+                push!(s.verts, w)
+                s.seenbits[word] |= bit
+            else
+                seeds[w + 1] = (first, slots[t])
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function active_seeds(s, w, ::Val{Edge}) where {Edge}
+    if Edge
+        a, b = @inbounds s.edge_seeds[Int(w) + 1]
+        return iszero(b) ? (a,) : (a, b)
+    end
+    return @inbounds s.seedlists[Int(w) + 1]
+end
+
+# The edge graph contains exactly the earlier edges. A common neighbor
+# therefore gives a ready triangle even when several edges share a diameter.
+function earlier_common_neighbor(st::RState, verts::Vector{Int32})
+    @inbounds begin
+        u, v = Int(verts[1]) + 1, Int(verts[2]) + 1
+        lo, hi = max(st.rlo[u], st.rlo[v]), min(st.rhi[u], st.rhi[v])
+        for w in lo:hi
+            usable = st.rbits[w, u] & st.rbits[w, v] & ~st.seeds.seenbits[w]
+            if !iszero(usable)
+                return Int32((w - 1) * 64 + trailing_zeros(usable))
+            end
+        end
+    end
+    return Int32(-1)
+end
+
+@inline function active_triangle!(st, verts)
+    neighbor = earlier_common_neighbor(st, verts)
+    neighbor < 0 && return false
+    merge_vertex!(st.coface_buf, verts, 2, neighbor)
+    return true
+end
+
 # writes out XOR of x and seeds into out
 function xor_many!(st::RState, out::Vector{RankT}, Rn::SetDict,
-                   xslot::SlotT, seeds::Vector{SlotT})
+                   xslot::SlotT, seeds)
     empty!(out)
     k = length(seeds)
 
@@ -1433,7 +1517,7 @@ end
 
 # process boundary of top simplex = xslot U seeds
 # returns true if death simplex, false if birth simplex
-function process_seeded!(st::RState, xslot::SlotT, seeds::Vector{SlotT}, top_diam::ValueT)::Bool
+function process_seeded!(st::RState, xslot::SlotT, seeds, top_diam::ValueT)::Bool
     n = st.n
     top_bar = st.topbar
     xor_many!(st, top_bar, st.R[n], xslot, seeds)
@@ -1455,10 +1539,27 @@ end
 # run active enumeration on a simplex with xrank, xidx, verts, and sdiam
 function run_active_enumeration!(st::RState, xrank::RankT, xidx::CombT,
                                  verts::Vector{Int32}, sdiam::ValueT)
+    advance_rbits!(st, sdiam)
+    collect_candidates!(st, verts)
+    return reduce_active!(st, xrank, xidx, verts, sdiam, Val(false))
+end
+
+function run_active_edge!(st::RState, xrank::RankT, verts::Vector{Int32}, sdiam::ValueT)
+    advance_rbits!(st, ValueT(Inf), xrank - 1)
+    collect_edge_candidates!(st, verts)
+    # A ready unseeded triangle kills the new singleton at its birth grade.
+    if isempty(st.seeds.verts) && earlier_common_neighbor(st, verts) >= 0
+        return nothing
+    end
+    sd_singleton!(st.R[1], xrank, xrank)
+    sd_singleton!(st.Ri[1], xrank, xrank)
+    return reduce_active!(st, xrank, CombT(0), verts, sdiam, Val(true))
+end
+
+function reduce_active!(st::RState, xrank::RankT, xidx::CombT, verts::Vector{Int32},
+                        sdiam::ValueT, ::Val{Edge}) where {Edge}
     n = st.n
     m = n + 1
-    advance_rbits!(st, sdiam)
-    collect_candidates!(st, verts) # step 1 extra vertex candinates
     s = st.seeds
     mat = st.dist.mat
     binom = st.binom
@@ -1467,16 +1568,19 @@ function run_active_enumeration!(st::RState, xrank::RankT, xidx::CombT,
     dirty = false
     @inbounds for t in eachindex(s.verts) # for each candidate vertex
         w = s.verts[t]
-        sdw = s.seedlists[Int(w) + 1]
+        sdw = active_seeds(s, w, Val(Edge))
         seeded_is_noop(Rn, xslot, sdw) && continue
-        if coface_ready!(st.coface_buf, verts, m, w, xidx, sdiam, mat, binom)
+        if Edge
+            merge_vertex!(st.coface_buf, verts, 2, w)
+            dirty |= process_seeded!(st, xslot, sdw, sdiam)
+        elseif coface_ready!(st.coface_buf, verts, m, w, xidx, sdiam, mat, binom)
             dirty |= process_seeded!(st, xslot, sdw, sdiam)
         end
     end
 
     # fast path for if step 1 did nothing
     if !dirty
-        if has_leftover_coface!(st, verts, m, xidx, sdiam)
+        if Edge ? active_triangle!(st, verts) : has_leftover_coface!(st, verts, m, xidx, sdiam)
             sd_delete!(Rn, xrank)
             sd_delete!(st.Ri[n], xrank)
             return nothing
@@ -1487,7 +1591,7 @@ function run_active_enumeration!(st::RState, xrank::RankT, xidx::CombT,
 
     xslot = sd_slot(Rn, xrank) # x could have became inactive via step 1
     if xslot != 0
-        if has_leftover_coface!(st, verts, m, xidx, sdiam) # step 2 if still active
+        if Edge ? active_triangle!(st, verts) : has_leftover_coface!(st, verts, m, xidx, sdiam) # step 2 if still active
             process_leftover!(st, xslot, sdiam)
         end
         xslot = sd_slot(Rn, xrank)
@@ -1509,16 +1613,18 @@ function redzed(dist::DistanceMatrix, n::Int; threshold::Real = Inf,
     nv = dist.n
     mat = dist.mat
 
-    cone_val = ValueT(Inf) # enclosing radius
+    # A single edge at the current bound certifies that this vertex
+    # cannot lower the enclosing radius.
+    thr = ValueT(threshold)
     @inbounds for j in 1:nv
-        mx = ValueT(-Inf)
+        mx = zero(ValueT)
         for i in 1:nv
             d = mat[i, j]
             d > mx && (mx = d)
+            mx >= thr && break
         end
-        mx < cone_val && (cone_val = mx)
+        mx < thr && (thr = mx)
     end
-    thr = min(ValueT(threshold), ValueT(cone_val))
 
     binom = BinomialTable(nv, n + 2)
     sortsc = SortScratch()
@@ -1539,7 +1645,7 @@ function redzed(dist::DistanceMatrix, n::Int; threshold::Real = Inf,
                 RankT[], RankT[], RankT[], RankT[], RankT[], RankT[], RankT[],
                                      # bar buf touched others removed topbar swapbuf
                 ActiveReg(n + 1, face_universe),                       # act
-                SeedState(nv, words),                                  # seeds
+                SeedState(nv, words, n == 1),                                  # seeds
                 zeros(UInt64, words, nv),                              # rbits
                 fill(Int32(words + 1), nv), zeros(Int32, nv), 1, words, # rlo rhi rptr words
                 Vector{Int32}(undef, n + 2), Vector{Int32}(undef, n + 1), # coface_buf top_buf
@@ -1567,14 +1673,12 @@ function redzed(dist::DistanceMatrix, n::Int; threshold::Real = Inf,
             # birth in dimension 1
             if want_h1
                 er = RankT(e)
-                sd_singleton!(R1, er, er)
-                sd_singleton!(Ri1, er, er)
-
-                # Active enumeration if H1
                 if n == 1
                     tb[1] = Int32(lo); tb[2] = Int32(hi)
-                    xidx = comb_index(ev, 2 * e - 2, 2, binom)
-                    run_active_enumeration!(st, er, xidx, tb, ediam)
+                    run_active_edge!(st, er, tb, ediam)
+                else
+                    sd_singleton!(R1, er, er)
+                    sd_singleton!(Ri1, er, er)
                 end
             end
         else

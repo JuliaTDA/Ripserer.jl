@@ -85,6 +85,25 @@ end
     @test_throws ArgumentError ripserer(square; alg=:redzed, cutoff=-1)
 end
 
+@testset "RedZeD active edges with tied and neighboring grades" begin
+    rng = MersenneTwister(9147)
+    for T in (Float32, Float64), n in (5, 11, 17)
+        levels = T[1, nextfloat(T(1)), 1.5, 2, 3]
+        sample = rand(rng, levels, n, n)
+        distances = [i == j ? zero(T) : sample[min(i,j), max(i,j)] for i in 1:n, j in 1:n]
+        for threshold in (zero(T), levels[1], levels[2], levels[3], T(Inf)), cutoff in (0, 0.3)
+            f = Rips(distances; threshold)
+            actual = ripserer(f; alg=:redzed, dim_max=1, cutoff)
+            @test _signature(actual) == _signature(ripserer(f; dim_max=1, cutoff))
+            for bar in Iterators.flatten(actual)
+                @test birth(birth_simplex(bar)) == birth(bar)
+                ds = death_simplex(bar)
+                @test isnothing(ds) ? death(bar) == Inf : birth(ds) == death(bar)
+            end
+        end
+    end
+end
+
 @testset "Cubical union-find with tied grades and truncated grids" begin
     rng = MersenneTwister(47)
     for shape in ((2, 3), (4, 5), (1, 8), (3, 4, 5), (3, 4, 1))
