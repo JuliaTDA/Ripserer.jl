@@ -946,10 +946,10 @@ end
 
 distance_matrix(alpha::Alpha) = AlphaDist(alpha)
 
-struct _AlphaTriangleIncidence
-    slots::Dict{Int,Int32}
+struct _AlphaTriangleIncidence{I}
+    slots::Dict{I,Int32}
     offsets::Vector{Int32}
-    triangles::Vector{Simplex{2,Float64,Int}}
+    triangles::Vector{Simplex{2,Float64,I}}
     signed_rows::Vector{Int32}
 end
 
@@ -968,19 +968,19 @@ function _indexed_coboundary(incidence::_AlphaTriangleIncidence, _, edge::Simple
     end
 end
 
-function _initial_alpha_context(alpha::Alpha{Int}, columns, default)
+function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Union{Int,Int128}}
     dicts = simplex_dicts(alpha)
     if nv(alpha) < 8192 || length(dicts) < 3 || isempty(columns) ||
             length(columns) >= typemax(Int32) || length(dicts[3]) >= typemax(Int32) ÷ 3
         return default
     end
-    slots = Dict{Int,Int32}()
+    slots = Dict{I,Int32}()
     sizehint!(slots, length(columns))
     for (slot, column) in enumerate(columns)
         slots[index(column)] = slot
     end
     counts = zeros(Int32, length(columns))
-    triangles = Simplex{2,Float64,Int}[]
+    triangles = Simplex{2,Float64,I}[]
     incidence = NTuple{3,Int32}[]
     sizehint!(triangles, length(dicts[3]))
     sizehint!(incidence, length(dicts[3]))
@@ -995,7 +995,7 @@ function _initial_alpha_context(alpha::Alpha{Int}, columns, default)
         edges = (get(slots, index((b, c)), Int32(0)), get(slots, index((a, c)), Int32(0)),
                  get(slots, index((a, b)), Int32(0)))
         all(iszero, edges) && continue
-        push!(triangles, Simplex{2,Float64,Int}(id, grade))
+        push!(triangles, Simplex{2,Float64,I}(id, grade))
         push!(incidence, edges)
         for slot in edges
             iszero(slot) || (counts[slot] += 1)
@@ -1032,21 +1032,21 @@ end
     return cell
 end
 
-function _alpha_dual_incidence(filtration::Alpha{Int}, columns)
+function _alpha_dual_incidence(filtration::Alpha{I}, columns) where {I}
     tetrahedra = simplex_dicts(filtration)[4]
     max(length(tetrahedra), length(columns)) < typemax(Int32) || return nothing
-    ids = Dict{Int,Int32}()
+    ids = Dict{I,Int32}()
     sizehint!(ids, length(columns))
     for (i, column) in enumerate(columns)
         ids[index(column)] = i
     end
-    rows = Simplex{3,Float64,Int}[]
+    rows = Simplex{3,Float64,I}[]
     sizehint!(rows, length(tetrahedra))
     first, second = zeros(Int32, length(columns)), zeros(Int32, length(columns))
     limit = threshold(filtration)
     @inbounds for (id, grade) in tetrahedra
         grade <= limit || continue
-        push!(rows, Simplex{3,Float64,Int}(id, grade))
+        push!(rows, Simplex{3,Float64,I}(id, grade))
         a, b, c, d = _vertices(id, Val(4))
         for face in (index((b, c, d)), index((a, c, d)), index((a, b, d)), index((a, b, c)))
             i = get(ids, face, Int32(0))
@@ -1065,14 +1065,14 @@ end
 
 function _terminal_alpha_diagram(
     matrix::CoboundaryMatrix{true,Mod{2},F}, cutoff, verbose, reps
-) where {F<:Alpha{Int,<:SVector{3}}}
+) where {I<:Union{Int,Int128},F<:Alpha{I,<:SVector{3}}}
     filtration = matrix.filtration
     if dim(matrix) != 1 || verbose || reps || !(cutoff >= 0) ||
             length(filtration.points) < 8192 || isempty(simplex_dicts(filtration)[4])
         return nothing
     end
 
-    columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,Int})
+    columns = [triangle for triangle in _next_matrix_columns(filtration, (), Simplex{2,Float64,I})
                if !haskey(matrix.reduced, triangle)]
     isempty(columns) && return nothing
     sort!(columns; rev=true)
