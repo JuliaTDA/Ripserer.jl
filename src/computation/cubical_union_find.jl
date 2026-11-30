@@ -311,12 +311,18 @@ function _cubical_candidate_groups(scan::F, keys::_CubicalPackedKeys, ::Val{Desc
     return Descending ? Iterators.reverse(buckets) : buckets
 end
 
-function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descending}, ::Nothing) where {F,Descending}
-    # Each scan uses the same local roots and visitation order. Count once,
-    # then put the identifiers in a single vector in stable grade order.
+function _cubical_candidate_groups(
+    scan::F, keys::_CubicalRankKeys, ::Val{Descending}, scratch,
+    ::Val{Capture}=Val(false)
+) where {F,Descending,Capture}
     positions = _cubical_positions(keys)
-    scan() do grade, _
+    limit = Capture ? min(keys.levels ÷ 4, 1 << 20) : 0
+    records = Capture ? UInt64[] : nothing
+    scan() do grade, code
         @inbounds positions[grade] += 1
+        if Capture && length(records) <= limit
+            push!(records, (UInt64(grade) << 32) | UInt64(code))
+        end
     end
     order = Descending ? (keys.levels:-1:1) : (1:keys.levels)
     first = 1
@@ -326,10 +332,18 @@ function _cubical_candidate_groups(scan::F, keys::_CubicalRankKeys, ::Val{Descen
         first += count
     end
     codes = Vector{UInt32}(undef, first - 1)
-    scan() do grade, code
-        @inbounds begin
-            codes[positions[grade]] = code
+    if Capture && length(records) == length(codes)
+        @inbounds for word in records
+            grade = word >>> 32
+            codes[positions[grade]] = word % UInt32
             positions[grade] += 1
+        end
+    else
+        scan() do grade, code
+            @inbounds begin
+                codes[positions[grade]] = code
+                positions[grade] += 1
+            end
         end
     end
     return (codes,)
@@ -338,9 +352,13 @@ end
 function _cubical_sparse_groups(scan, keys, order::Val{Descending}, scratch, roots, cells) where {Descending}
     # Few local roots often leave few contacts. Above 24 MiB of forest
     # parents, use the existing buckets to avoid the extra sort and storage.
-    keys isa _CubicalRankKeys{true} && cells <= (24 << 20) ÷ sizeof(Int32) &&
-        roots <= max(32, cells ÷ 2048) ||
+    keys isa _CubicalRankKeys{true} && roots <= max(32, cells ÷ 2048) ||
         return _cubical_candidate_groups(scan, keys, order, scratch)
+    if cells > (24 << 20) ÷ sizeof(Int32)
+        # Keep contacts from the histogram pass when they fit in a bounded
+        # buffer. The same stable buckets are used when it fills.
+        return _cubical_candidate_groups(scan, keys, order, scratch, Val(true))
+    end
     cap = min(keys.levels ÷ 8, 1 << 19)
     words = UInt64[]
     scan() do grade, code
@@ -753,7 +771,14 @@ function _cubical_dual_linear(f::Cubical{3,T}, cutoff, forest, shape, keys, leve
     top = CartesianIndices(shape)
     cells = CartesianIndices(f.cubemap)
     cube = vec(f.cubemap)
-    grades = vec([f.cubemap[2 * x] for x in top])
+    grades = Vector{T}(undef, length(top))
+    @inbounds for z in 1:wz, y in 1:wy
+        first = (y - 1) * wx + (z - 1) * dstride[3]
+        start = (2y - 1) * sx + (2z - 1) * row
+        @simd for x in 1:wx
+            grades[first + x] = cube[start + 2x]
+        end
+    end
     exterior = Int32(length(top) + 1)
     parent = _cubical_forest_parents(Int(exterior), scratch)
 
@@ -839,6 +864,9 @@ end
 _cubical_forest_scratch(keys::_CubicalPackedKeys) =
     _CubicalForestScratch(Int32[], [UInt32[] for _ in 1:_cubical_level_count(keys)])
 
+_cubical_forest_scratch(::_CubicalRankKeys) =
+    _CubicalForestScratch(Int32[], Vector{UInt32}[])
+
 _cubical_forest_parents(n, ::Nothing) = collect(Int32(1):Int32(n))
 
 function _cubical_forest_parents(n, scratch::_CubicalForestScratch)
@@ -853,9 +881,9 @@ function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, par
                            keys=nothing, levels=nothing,
                            buffers=(PersistenceInterval[], PersistenceInterval[]))
     intervals0, intervals2 = buffers
-    # Serial byte sweeps need their parent and bucket storage at different
-    # times. Keep the shared buffers local to this persistence call.
-    scratch = !parallel && keys isa _CubicalPackedKeys ? _cubical_forest_scratch(keys) : nothing
+    # The serial forests can reuse parent storage within the call.
+    scratch = !parallel && keys isa Union{_CubicalPackedKeys,_CubicalRankKeys{true}} ?
+              _cubical_forest_scratch(keys) : nothing
     h0() = isnothing(keys) ? _cubical_h0(f, cutoff, primal) :
            _cubical_h0_linear(f, cutoff, primal, keys, levels, intervals0, scratch)
     h2() = isnothing(keys) ? _cubical_dual(f, dual_cutoff, dual) :
@@ -1077,10 +1105,6 @@ function _try_byte_cubical(data::Array{T,3}, options, kwargs) where {T<:Union{Fl
     return result
 end
 
-@inline function _cubical_vertex_bucket(value, lo, scale)
-    return 1 + unsafe_trunc(Int, (Float64(value) - lo) * scale)
-end
-
 function _sort_cubical_grade_bucket!(words, scratch, counts, first, last, ::Val{Bits}) where {Bits}
     @inbounds begin
         low = high = words[first] >>> 32
@@ -1123,50 +1147,40 @@ function _sort_cubical_grade_bucket!(words, scratch, counts, first, last, ::Val{
     return nothing
 end
 
-function _cubical_vertex_order(values, lo, hi)
-    bins = 32
-    first_grade = Float64(lo)
-    scale = (bins - 1) / (Float64(hi) - first_grade)
+@inline function _cubical_quantized_prefix(value, lo, scale)
+    return unsafe_trunc(UInt64, (Float64(value) - lo) * scale)
+end
+
+function _bucket_cubical_vertex_prefixes(values, lo, hi)
+    lower = Float64(lo)
+    # The unused top code leaves room for rounding in the normalization.
+    scale = Float64(0xfffffffe) / (Float64(hi) - lower)
     if VERSION < v"1.9" || !isfinite(scale) || iszero(scale)
-        return _ordered_cubical_float_words(eachindex(values), values, Val(false), Val(false))
+        return _ordered_cubical_float_words(eachindex(values), values, Val(false), Val(false)), nothing
     end
 
-    # The bucket index is monotone in the exact grade. Bucket sorting
-    # reuses scratch space sized to the largest bucket.
-    counts = zeros(Int, bins)
+    # The arithmetic prefix is monotone even across zero. The original
+    # grades resolve ties, so no value is rounded for persistence.
+    counts = zeros(Int, 32)
     @inbounds for value in values
-        counts[_cubical_vertex_bucket(value, first_grade, scale)] += 1
+        prefix = _cubical_quantized_prefix(value, lower, scale)
+        counts[Int(prefix >>> 27) + 1] += 1
     end
     largest = maximum(counts)
     if largest > length(values) ÷ 2
-        return _ordered_cubical_float_words(eachindex(values), values, Val(false), Val(false))
+        return _ordered_cubical_float_words(eachindex(values), values, Val(false), Val(false)), nothing
     end
     ends = cumsum(counts)
     positions = [1; ends[1:(end - 1)] .+ 1]
     words = Vector{UInt64}(undef, length(values))
-    low, high = _cubical_float_word(lo), _cubical_float_word(hi)
-    shift = max(0, 32 - leading_zeros(high - low))
     @inbounds for i in eachindex(values)
-        value = values[i]
-        bucket = _cubical_vertex_bucket(value, first_grade, scale)
+        prefix = _cubical_quantized_prefix(values[i], lower, scale)
+        bucket = Int(prefix >>> 27) + 1
         slot = positions[bucket]
-        words[slot] = (((_cubical_float_word(value) - low) >>> shift) << 32) | UInt64(i)
+        words[slot] = (prefix << 32) | UInt64(i)
         positions[bucket] = slot + 1
     end
-    scratch = Vector{UInt64}(undef, largest)
-    offsets = zeros(Int, 256)
-    @inbounds for bucket in eachindex(ends)
-        last = ends[bucket]
-        first = last - counts[bucket] + 1
-        if last - first >= 63
-            _sort_cubical_grade_bucket!(words, scratch, offsets, first, last, Val(8))
-        elseif first < last
-            sort!(view(words, first:last); scratch)
-        end
-    end
-    # Equal prefixes can span bucket boundaries. Resolve them together
-    # against the original grades to keep their ranks exact.
-    return _refine_cubical_float_words!(words, values, shift, Val(false), Val(false))
+    return words, counts
 end
 
 function _rank_normalized_cubical_volume(data::Array{T,3}) where {T}
@@ -1192,6 +1206,83 @@ function _rank_normalized_cubical_volume(data::Array{T,3}) where {T}
     return ranks, levels
 end
 
+function _radix_cubical_prefixes!(words, scratch, counts, first, last)
+    # The bucket fixes the upper five bits, leaving three nine-bit digits.
+    # Count them in one read before the stable passes.
+    fill!(counts, 0)
+    mask = UInt64(511)
+    @inbounds for i in first:last
+        prefix = words[i] >>> 32
+        counts[Int(prefix & mask) + 1, 1] += 1
+        counts[Int((prefix >>> 9) & mask) + 1, 2] += 1
+        counts[Int((prefix >>> 18) & mask) + 1, 3] += 1
+    end
+    n = last - first + 1
+    from, to = first, 1
+    input, output = words, scratch
+    @inbounds for pass in 1:3
+        offset = to
+        uniform = false
+        for digit in axes(counts, 1)
+            count = counts[digit, pass]
+            counts[digit, pass] = offset
+            offset += count
+            # When all codes share this digit the stable pass is already done.
+            if count == n
+                uniform = true
+                break
+            end
+        end
+        uniform && continue
+        shift = 32 + 9(pass - 1)
+        for i in from:(from + n - 1)
+            word = input[i]
+            digit = Int((word >>> shift) & mask) + 1
+            position = counts[digit, pass]
+            output[position] = word
+            counts[digit, pass] = position + 1
+        end
+        input, output = output, input
+        from, to = to, from
+    end
+    return input, from
+end
+
+function _emit_cubical_rank_range!(ranks, levels, values, order, i, last, k, refine)
+    previous = iszero(k) ? eltype(values)(-Inf) : levels[k]
+    @inbounds while i <= last
+        next = i + 1
+        if refine
+            prefix = order[i] >>> 32
+            while next <= last && (order[next] >>> 32) == prefix
+                next += 1
+            end
+            if next == i + 2
+                if values[order[i + 1] % UInt32] < values[order[i] % UInt32]
+                    order[i], order[i + 1] = order[i + 1], order[i]
+                end
+            elseif next > i + 2
+                sort!(view(order, i:(next - 1)); lt=(a, b) -> begin
+                    x, y = values[a % UInt32], values[b % UInt32]
+                    x == y ? a < b : x < y
+                end)
+            end
+        end
+        for j in i:(next - 1)
+            vertex = order[j] % UInt32
+            grade = values[vertex]
+            if grade != previous
+                k += 1
+                levels[k] = grade
+                previous = grade
+            end
+            ranks[vertex] = k
+        end
+        i = next
+    end
+    return k
+end
+
 function _rank_cubical_volume(data::Array{T,3}) where {T}
     values = vec(data)
     lo, hi = extrema(values)
@@ -1200,20 +1291,22 @@ function _rank_cubical_volume(data::Array{T,3}) where {T}
         normalized = _rank_normalized_cubical_volume(data)
         normalized === nothing || return normalized
     end
-    order = _cubical_vertex_order(values, lo, hi)
+    words, buckets = _bucket_cubical_vertex_prefixes(values, lo, hi)
     ranks = similar(data, UInt32)
     levels = similar(values)
     k = 0
-    previous = T(-Inf)
-    @inbounds for word in order
-        i = word % UInt32
-        v = values[i]
-        if v != previous
-            k += 1
-            levels[k] = v
-            previous = v
+    if buckets === nothing
+        k = _emit_cubical_rank_range!(ranks, levels, values, words, 1, length(words), k, false)
+    else
+        scratch = Vector{UInt64}(undef, maximum(buckets))
+        counts = Matrix{Int}(undef, 512, 3)
+        start = 1
+        for count in buckets
+            iszero(count) && continue
+            sorted, first = _radix_cubical_prefixes!(words, scratch, counts, start, start + count - 1)
+            k = _emit_cubical_rank_range!(ranks, levels, values, sorted, first, first + count - 1, k, true)
+            start += count
         end
-        ranks[i] = k
     end
     resize!(levels, k)
     return ranks, levels

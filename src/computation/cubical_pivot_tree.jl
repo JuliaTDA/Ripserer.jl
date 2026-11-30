@@ -331,9 +331,9 @@ const _CUBICAL_ROW_REDIRECT = UInt8(0x20)
 const _CUBICAL_ROW_RETAINED = UInt8(0x10)
 const _CUBICAL_ROW_RESOLVED = _CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_RETAINED
 
-struct _CubicalRowRepresentatives
-    grades::_CubicalGradeWords
-    links::_CubicalLinkWords
+struct _CubicalRowRepresentatives{Grades,Links}
+    grades::Grades
+    links::Links
 end
 
 @inline _cubical_rank_slot(::_CubicalRowRepresentatives, face) = face
@@ -355,7 +355,11 @@ end
 function _resolve_cubical_dependencies!(rows, retained, redirects, stack, offsets, limit)
     grades, links = rows.grades, rows.links
     @inbounds while !isempty(stack)
-        length(stack) + length(redirects) + length(retained) <= limit || return false
+        live = length(stack) + length(retained)
+        if live + length(redirects) > limit
+            # Long chains of redirects can still leave very few rows to sort.
+            live <= limit ÷ 8 && length(redirects) < 4limit || return false
+        end
         face = last(stack)
         direction = links[face]
         first = second = third = Int32(0)
@@ -783,26 +787,38 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK &&
             length(filtration.data) >= (1 << 18) &&
             _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
-        packed = _CubicalGradeWords(grades)
+        row_grades = _CubicalGradeWords(grades)
         plan = _cubical_columns_in_cell_order(
-            filtration, primal, dual, packed, keys, _CubicalLinkWords(grades)
+            filtration, primal, dual, row_grades, keys, _CubicalLinkWords(grades)
         )
         columns, links, offsets = plan
         nvertices = length(filtration.data)
         if length(columns) <= nvertices ÷ 16
-            resolved = _cubical_resolved_rows(columns, packed, links, offsets, width, nvertices ÷ 2)
+            # Redirections temporarily hold full cell IDs. Free the high
+            # bits only when the sparse pass needs the wider field.
+            if length(grades) > _CUBICAL_GRADE_MASK
+                links = Vector{UInt8}(undef, length(grades))
+                @inbounds @simd for i in eachindex(grades)
+                    word = grades[i]
+                    links[i] = word >>> _CUBICAL_LINK_SHIFT
+                    grades[i] = word & _CUBICAL_GRADE_MASK
+                end
+                row_grades = grades
+                plan = (columns, links, offsets)
+            end
+            resolved = _cubical_resolved_rows(columns, row_grades, links, offsets, width, nvertices ÷ 2)
             if resolved !== nothing
                 rows, pivots, supports = resolved
                 return _reduce_cubical_projected_columns(
-                    filtration, cutoff, verbose, keys, levels, output, packed,
-                    columns, links, offsets, rows, packed, width, pivots, supports, 0
+                    filtration, cutoff, verbose, keys, levels, output, row_grades,
+                    columns, links, offsets, rows, row_grades, width, pivots, supports, 0
                 )
             end
         end
-        rows = _cubical_ordered_squares(filtration, dual, packed, keys, nothing, Val(true))
+        rows = _cubical_ordered_squares(filtration, dual, row_grades, keys, nothing, Val(true))
         return _reduce_cubical_middle_tree(
             filtration, cutoff, verbose, primal, dual, keys, levels, output,
-            packed, plan, rows, packed, width
+            row_grades, plan, rows, row_grades, width
         )
     end
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK

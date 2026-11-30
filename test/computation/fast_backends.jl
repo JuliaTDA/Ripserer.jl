@@ -1574,3 +1574,59 @@ end
         end
     end
 end
+
+
+
+@testset "Cubical arithmetic prefixes preserve exact ranks" begin
+    for T in (Float32, Float64)
+        # Neighbors on either side of a boundary can share a prefix.
+        samples = T[-2, -1, -0.3, 0, 0.1, 0.5, 1.25, 2]
+        ordinary = sort!(unique(vcat(samples, nextfloat.(samples), prevfloat.(samples))))
+        wide = vcat(ordinary, T[-floatmax(T), floatmax(T)])
+        for grades in (ordinary, wide)
+            data = reshape([grades[mod1(11i, length(grades))] for i in 1:8*9*7], 8, 9, 7)
+            ranks, levels = PH._rank_cubical_volume(data)
+            expected = sort!(unique(vec(data)))
+            @test levels == expected
+            @test all(i -> ranks[i] == searchsortedfirst(expected, data[i]), eachindex(data))
+        end
+    end
+end
+
+@testset "Cubical recorded forest buckets and streaming fallback" begin
+    # The limit is two records with eight levels. Exercise both outcomes.
+    keys = PH._CubicalRankKeys(8)
+    for contacts in ([(8, 0x01), (1, 0x02)], [(4, 0x01), (1, 0x02), (4, 0x04)])
+        scan(visit) = foreach(p -> visit(p...), contacts)
+        for order in (Val(false), Val(true))
+            expected = PH._cubical_candidate_groups(scan, keys, order, nothing)
+            selected = PH._cubical_candidate_groups(scan, keys, order, nothing, Val(true))
+            @test selected == expected
+        end
+    end
+end
+
+
+
+@testset "Cubical reachable rows with separate links" begin
+    data = [sin(x / 3) + cos(y / 4) + sin(z / 5) for x in 1:14, y in 1:15, z in 1:16]
+    ranks, levels = PH._rank_cubical_volume(data)
+    f = Cubical(ranks)
+    keys = PH._CubicalRankKeys{true}(length(levels), nothing)
+    primal, dual = falses(size(f.cubemap)), falses(size(f.cubemap))
+    PH._cubical_forests!(f, 0.0, 0.0, primal, dual, false, keys, levels)
+    function plan(independent)
+        words = copy(vec(f.cubemap))
+        row_grades = independent ? words : PH._CubicalGradeWords(words)
+        links = independent ? zeros(UInt8, length(words)) : PH._CubicalLinkWords(words)
+        columns, links, offsets = PH._cubical_columns_in_cell_order(f, primal, dual, row_grades, keys, links)
+        return PH._cubical_resolved_rows(columns, row_grades, links, offsets, size(f.cubemap, 1), 2length(data))
+    end
+    shared = plan(false)
+    @test shared !== nothing
+    @test plan(true) == shared
+
+    full_id = PH._CUBICAL_GRADE_MASK + UInt32(42)
+    reps = PH._CubicalRowRepresentatives(UInt32[full_id], UInt8[PH._CUBICAL_ROW_REDIRECT])
+    @test reps[1] == full_id
+end
