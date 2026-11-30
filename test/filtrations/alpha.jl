@@ -213,7 +213,7 @@ else
             triangles = [Simplex{2,Float64,I}(offset + I(i), grades[mod1(i, length(grades))])
                          for i in 1:32_768]
             shuffle!(MersenneTwister(18183), triangles)
-            @test TDARipserer._alpha_triangle_order(triangles) == sortperm(triangles)
+            @test TDARipserer._alpha_coface_order(triangles) == sortperm(triangles)
         end
     end
 
@@ -250,7 +250,7 @@ else
         end
     end
 
-    @testset "Terminal Alpha pairing in higher dimensions" begin
+    @testset "Ranked and terminal Alpha pairing in higher dimensions" begin
         PH = TDARipserer
         rng = MersenneTwister(87011)
         location(simplex) = simplex === nothing ? nothing : (index(simplex), birth(simplex), sign(simplex))
@@ -266,8 +266,15 @@ else
                 terminal = d - 1
                 ordinary = ripserer(truncated; dim_max=terminal, cutoff, reps=terminal:terminal)
                 dual = ripserer(truncated; dim_max=terminal, cutoff)
-                @test signature(last(dual)) == signature(last(ordinary))
+                @test map(signature, dual) == map(signature, ordinary)
             end
+
+            terminal = d - 2
+            ordinary = ripserer(alpha; dim_max=terminal, reps=terminal:terminal)
+            _, columns, _ = PH.zeroth_intervals(alpha, 0.0, false, Mod{2}, false)
+            ranked = empty(ordinary)
+            @test PH._try_ranked_alpha_highdim!(ranked, alpha, columns, 0.0, terminal, false)
+            @test map(signature, ranked) == map(signature, ordinary[2:end])
         end
 
         # Three maximal cofaces incident to the same facet cannot form a dual edge.

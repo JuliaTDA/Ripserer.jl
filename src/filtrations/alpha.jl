@@ -1080,9 +1080,9 @@ function _indexed_coboundary(incidence::_AlphaTriangleIncidence, _, edge::Simple
     end
 end
 
-struct _AlphaRankedIncidence{I}
+struct _AlphaRankedIncidence{D,I}
     offsets::Vector{Int32}
-    triangles::Vector{Simplex{2,Float64,I}}
+    cofaces::Vector{Simplex{D,Float64,I}}
     order::Vector{Int}
     rows::Vector{Int32}
 end
@@ -1092,15 +1092,15 @@ function _initial_alpha_context(alpha::Alpha{I}, columns, default) where {I<:Uni
     return isnothing(incidence) ? default : incidence
 end
 
-function _alpha_triangle_order(triangles)
-    n = length(triangles)
-    n < 32_768 && return sortperm(triangles)
-    # Pack the grade prefix and the triangle's position in one word.
+function _alpha_coface_order(cofaces)
+    n = length(cofaces)
+    n < 32_768 && return sortperm(cofaces)
+    # Pack the grade prefix and the simplex position in one word.
     mask = UInt64(nextpow(2, n) - 1)
     sign_bit = UInt64(1) << 63
     keys = Vector{UInt64}(undef, n)
-    @inbounds for i in eachindex(triangles)
-        grade = birth(triangles[i])
+    @inbounds for i in eachindex(cofaces)
+        grade = birth(cofaces[i])
         bits = reinterpret(UInt64, iszero(grade) ? 0.0 : grade)
         ordered = iszero(bits & sign_bit) ? bits ⊻ sign_bit : ~bits
         keys[i] = (ordered & ~mask) | UInt64(i - 1)
@@ -1119,49 +1119,51 @@ function _alpha_triangle_order(triangles)
             last += 1
         end
         if i != last
-            sort!(view(order, i:last); lt=(a, b) -> isless(triangles[a], triangles[b]))
+            sort!(view(order, i:last); lt=(a, b) -> isless(cofaces[a], cofaces[b]))
         end
         i = last + 1
     end
     return order
 end
 
-function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) where {I,Ranked}
-    dicts = simplex_dicts(alpha)
-    if nv(alpha) < 8192 || length(dicts) < 3 || isempty(columns) ||
-            length(columns) >= typemax(Int32) || length(dicts[3]) >= typemax(Int32) ÷ 3
-        return nothing
-    end
-    Ranked && length(dicts[3]) >= _CUBICAL_PIVOT_TREE_LIMIT && return nothing
+function _alpha_triangle_incidence(alpha::Alpha{I}, columns::Vector{Simplex{1,Float64,I}}, ranked) where {I}
+    nv(alpha) >= 8192 && length(simplex_dicts(alpha)) >= 3 && !isempty(columns) || return nothing
+    return _alpha_cofacet_incidence(alpha, columns, ranked)
+end
+
+function _alpha_cofacet_incidence(
+    alpha::Alpha{I}, columns::Vector{Simplex{D,Float64,I}}, ::Val{Ranked},
+) where {I,D,Ranked}
+    by_id = simplex_dicts(alpha)[D + 2]
+    length(columns) < typemax(Int32) && length(by_id) < typemax(Int32) ÷ (D + 2) || return nothing
+    Ranked && length(by_id) >= _CUBICAL_PIVOT_TREE_LIMIT && return nothing
     slots = Dict{I,Int32}()
     sizehint!(slots, length(columns))
     for (slot, column) in enumerate(columns)
         slots[index(column)] = slot
     end
     counts = zeros(Int32, length(columns))
-    triangles = Simplex{2,Float64,I}[]
-    incidence = NTuple{3,Int32}[]
-    sizehint!(triangles, length(dicts[3]))
-    sizehint!(incidence, length(dicts[3]))
-    triangles_by_id = dicts[3]
+    cofaces = Simplex{D + 1,Float64,I}[]
+    incidence = NTuple{D + 2,Int32}[]
+    sizehint!(cofaces, length(by_id))
+    sizehint!(incidence, length(by_id))
     source = if Ranked
-        triangles_by_id
+        by_id
     else
         # Decreasing cofacet IDs match the vertex order of SparseCoboundary.
-        ids = sort!(collect(keys(triangles_by_id)); rev=true)
-        ((id, triangles_by_id[id]) for id in ids)
+        ids = sort!(collect(keys(by_id)); rev=true)
+        ((id, by_id[id]) for id in ids)
     end
     limit = threshold(alpha)
     @inbounds for (id, grade) in source
         grade <= limit || continue
-        a, b, c = _vertices(id, Val(3))
-        edges = (get(slots, index((b, c)), Int32(0)), get(slots, index((a, c)), Int32(0)),
-                 get(slots, index((a, b)), Int32(0)))
-        # The ranked order also supplies every surviving triangle to H₂.
-        !Ranked && all(iszero, edges) && continue
-        push!(triangles, Simplex{2,Float64,I}(id, grade))
-        push!(incidence, edges)
-        for slot in edges
+        vertices = _vertices(id, Val(D + 2))
+        facets = map(face -> get(slots, face, Int32(0)), _alpha_facet_ids(vertices))
+        # Ranked cofaces also supply the columns for the next degree.
+        !Ranked && all(iszero, facets) && continue
+        push!(cofaces, Simplex{D + 1,Float64,I}(id, grade))
+        push!(incidence, facets)
+        for slot in facets
             iszero(slot) || (counts[slot] += 1)
         end
     end
@@ -1174,9 +1176,9 @@ function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) wher
     end
     offsets[end] = offset
     rows = Vector{Int32}(undef, offset - 1)
-    order = Ranked ? _alpha_triangle_order(triangles) : eachindex(triangles)
-    @inbounds for (row, triangle) in enumerate(order)
-        for (local_face, slot) in enumerate(incidence[triangle])
+    order = Ranked ? _alpha_coface_order(cofaces) : eachindex(cofaces)
+    @inbounds for (row, coface) in enumerate(order)
+        for (local_face, slot) in enumerate(incidence[coface])
             iszero(slot) && continue
             position = counts[slot]
             rows[position] = !Ranked && local_face == 2 ? -row : row
@@ -1184,9 +1186,9 @@ function _alpha_triangle_incidence(alpha::Alpha{I}, columns, ::Val{Ranked}) wher
         end
     end
     if Ranked
-        return _AlphaRankedIncidence(offsets, triangles, order, rows)
+        return _AlphaRankedIncidence(offsets, cofaces, order, rows)
     else
-        return _AlphaTriangleIncidence(slots, offsets, triangles, rows)
+        return _AlphaTriangleIncidence(slots, offsets, cofaces, rows)
     end
 end
 
@@ -1200,17 +1202,13 @@ function _try_ranked_alpha_h1!(
     end
     incidence = _alpha_triangle_incidence(filtration, columns, Val(true))
     isnothing(incidence) && return false
-    reduction = _ranked_alpha_h1(filtration, columns, incidence, cutoff)
+    reduction = _reduce_ranked_alpha_columns(filtration, columns, incidence, cutoff)
     isnothing(reduction) && return false
     first, pivots = reduction
     if dim_max == 1
         push!(result, first)
     else
-        (; triangles, order) = incidence
-        remaining = eltype(triangles)[]
-        @inbounds for rank in reverse(eachindex(order))
-            iszero(pivots[rank]) && push!(remaining, triangles[order[rank]])
-        end
+        remaining = _remaining_alpha_columns(incidence, pivots)
         top = _alpha_dual_diagram(filtration, cutoff, remaining)
         isnothing(top) && return false
         push!(result, first, top)
@@ -1218,8 +1216,13 @@ function _try_ranked_alpha_h1!(
     return true
 end
 
-function _ranked_alpha_h1(filtration, columns, incidence, cutoff)
-    (; triangles, order, offsets, rows) = incidence
+function _remaining_alpha_columns(incidence, pivots)
+    (; cofaces, order) = incidence
+    return [cofaces[order[rank]] for rank in reverse(eachindex(order)) if iszero(pivots[rank])]
+end
+
+function _reduce_ranked_alpha_columns(filtration, columns, incidence, cutoff)
+    (; cofaces, order, offsets, rows) = incidence
     pivots = zeros(Int32, length(order))
     tree = _CubicalPivotTree(length(order), Val(false))
     tails = UInt32[]
@@ -1245,8 +1248,8 @@ function _ranked_alpha_h1(filtration, columns, incidence, cutoff)
                         length(tails) <= length(rows) || return nothing
                         break
                     elseif source < 0
-                        edge = -source
-                        for i in (offsets[edge] + Int32(1)):(offsets[edge + 1] - Int32(1))
+                        other = -source
+                        for i in (offsets[other] + Int32(1)):(offsets[other + 1] - Int32(1))
                             _flip_cubical_row!(tree, Int(rows[i]))
                         end
                     elseif source < _CUBICAL_PIVOT_TREE_LIMIT
@@ -1260,15 +1263,45 @@ function _ranked_alpha_h1(filtration, columns, incidence, cutoff)
                 end
             end
         end
-        death_simplex = iszero(pivot) ? nothing : triangles[order[pivot]]
+        death_simplex = iszero(pivot) ? nothing : cofaces[order[pivot]]
         start = birth(column)
         stop = isnothing(death_simplex) ? Inf : birth(death_simplex)
         if stop - start > cutoff
             push!(intervals, PersistenceInterval(start, stop, (; birth_simplex=column, death_simplex)))
         end
     end
-    first = postprocess_diagram(filtration, _backend_diagram(filtration, Mod{2}, 1, intervals))
-    return first, pivots
+    diagram = _backend_diagram(filtration, Mod{2}, dim(eltype(columns)), intervals)
+    return postprocess_diagram(filtration, diagram), pivots
+end
+
+function _try_ranked_alpha_highdim!(
+    result, filtration::Alpha{I,<:SVector{N}}, columns, cutoff, dim_max, reps,
+) where {I<:Union{Int,Int128},N}
+    4 <= N <= 6 && 1 <= dim_max < N && cutoff >= 0 || return false
+    any(d -> _reps(reps, d), 1:dim_max) && return false
+    dicts = simplex_dicts(filtration)
+    # Bound the number of stored incidences before reducing any degree.
+    for d in 1:min(dim_max, N - 2)
+        length(dicts[d + 2]) < _CUBICAL_PIVOT_TREE_LIMIT ÷ (d + 2) || return false
+    end
+    diagrams = PersistenceDiagram[]
+    for d in 1:dim_max
+        if d == N - 1
+            top = _alpha_dual_diagram(filtration, cutoff, columns)
+            isnothing(top) && return false
+            push!(diagrams, top)
+        else
+            incidence = _alpha_cofacet_incidence(filtration, columns, Val(true))
+            isnothing(incidence) && return false
+            reduction = _reduce_ranked_alpha_columns(filtration, columns, incidence, cutoff)
+            isnothing(reduction) && return false
+            diagram, pivots = reduction
+            push!(diagrams, diagram)
+            d < dim_max && (columns = _remaining_alpha_columns(incidence, pivots))
+        end
+    end
+    append!(result, diagrams)
+    return true
 end
 
 @inline function _alpha_dual_root!(parents, cell)
@@ -1282,11 +1315,16 @@ end
     return cell
 end
 
-@inline function _alpha_dual_facets(vertices::NTuple{N}) where {N}
+@inline function _alpha_facet_ids(vertices::NTuple{N}) where {N}
     return ntuple(i -> index(TupleTools.deleteat(vertices, i)), Val(N))
 end
 
-@inline function _alpha_dual_facets(vertices::NTuple{4})
+@inline function _alpha_facet_ids(vertices::NTuple{3})
+    a, b, c = vertices
+    return (index((b, c)), index((a, c)), index((a, b)))
+end
+
+@inline function _alpha_facet_ids(vertices::NTuple{4})
     a, b, c, d = vertices
     return (index((b, c, d)), index((a, c, d)), index((a, b, d)), index((a, b, c)))
 end
@@ -1309,7 +1347,7 @@ function _alpha_dual_incidence(
         grade <= limit || continue
         push!(rows, Simplex{D + 1,Float64,I}(id, grade))
         vertices = _vertices(id, Val(D + 2))
-        for face in _alpha_dual_facets(vertices)
+        for face in _alpha_facet_ids(vertices)
             i = get(ids, face, Int32(0))
             iszero(i) && continue
             if iszero(first[i])

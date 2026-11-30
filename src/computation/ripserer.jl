@@ -255,6 +255,7 @@ _initial_alpha_context(_, _, default) = default
 _terminal_alpha_diagram(_, _, _, _) = nothing
 _can_reduce_alpha_dually(_, _, _, _) = false
 _try_ranked_alpha_h1!(_, _, _, _, _, _) = false
+_try_ranked_alpha_highdim!(_, _, _, _, _, _) = false
 
 function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
     result = PersistenceDiagram[]
@@ -279,6 +280,8 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
         context = dim_max == 1 ? apparent : intermediate
         if implicit && field === Mod{2} && !verbose && !parallel
             _try_ranked_alpha_h1!(result, filtration, to_reduce, cutoff, dim_max, reps) &&
+                return result
+            _try_ranked_alpha_highdim!(result, filtration, to_reduce, cutoff, dim_max, reps) &&
                 return result
             context = _initial_alpha_context(filtration, to_reduce, context)
         end
