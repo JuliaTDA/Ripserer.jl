@@ -847,6 +847,13 @@ adjacency_matrix(alpha::Alpha) = alpha.adj
 simplex_dicts(alpha::Alpha) = alpha.dicts
 threshold(alpha::Alpha) = alpha.threshold
 
+function _next_matrix_columns(alpha::Alpha, _, ::Type{S}) where {D,S<:Simplex{D}}
+    D ≤ dim(alpha) || return S[]
+    limit = threshold(alpha)
+    # Stream columns into the reduced and cleared vectors in dictionary order.
+    return (S(i, b) for (i, b) in simplex_dicts(alpha)[D + 1] if b ≤ limit)
+end
+
 struct AlphaDist{A} <: AbstractMatrix{Float64}
     alpha::A
 end

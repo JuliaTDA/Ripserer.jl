@@ -89,6 +89,8 @@ function _threaded_rips_columns(::Type{C}, matrix, source, n, keep_cleared) wher
     return reduce(vcat, first.(parts)), reduce(vcat, last.(parts))
 end
 
+_next_matrix_columns(source, faces, _) = columns_to_reduce(source, faces)
+
 function next_matrix(
         matrix::CoboundaryMatrix{I}, verbose, apparent=nothing,
         keep_cleared::Val{Keep}=Val(true),
@@ -110,9 +112,10 @@ function next_matrix(
     if verbose
         progbar = ProgressUnknown("Assembling columns:")
     end
-    for simplex in columns_to_reduce(
+    for simplex in _next_matrix_columns(
         source,
         Iterators.flatten((matrix.columns_to_reduce, matrix.columns_to_skip)),
+        C,
     )
         if haskey(matrix.reduced, simplex)
             Keep && push!(new_to_skip, abs(simplex))

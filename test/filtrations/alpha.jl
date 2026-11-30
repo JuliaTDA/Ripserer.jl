@@ -150,6 +150,22 @@ else
         @test points == snapshot
     end
 
+    @testset "Alpha column assembly keeps the filtered simplex order" begin
+        PH = TDARipserer
+        points = [SA[x / 4, y / 2, 1.0z] for x in 1:4 for y in 1:4 for z in 1:5]
+        signature(s) = (index(s), birth(s))
+        for I in (Int, Int128)
+            full = Alpha{I}(points; threshold=Inf)
+            for limit in (0.0, 0.6, Inf), d in 2:4
+                alpha = typeof(full)(full.dicts, full.adj, limit, full.points)
+                faces = PH.simplex_type(alpha, d - 1)[]
+                columns = PH._next_matrix_columns(alpha, faces, PH.simplex_type(alpha, d))
+                @test map(signature, collect(columns)) ==
+                    map(signature, PH.columns_to_reduce(alpha, faces))
+            end
+        end
+    end
+
     @testset "Complete Alpha Cartesian grid certificate" begin
         PH = TDARipserer
         points = [SA[x / 4, y / 2, 2.0z] for x in 1:8 for y in 1:8 for z in 1:16]
