@@ -338,8 +338,17 @@ end
 
 @inline _cubical_rank_slot(::_CubicalRowRepresentatives, face) = face
 
+@inline _cubical_redirect_value(grades, representative) = representative
+@inline _cubical_redirect_face(grades, value) = Int32(value)
+
+# A square has two even coordinates and one odd coordinate. All cubemap
+# strides are odd, so every square has an odd linear ID. Keep zero distinct.
+@inline _cubical_redirect_value(::_CubicalGradeWords, representative) = (representative + 1) >>> 1
+@inline _cubical_redirect_face(::_CubicalGradeWords, value) = max(Int32(0), 2 * Int32(value) - Int32(1))
+
 @inline function Base.getindex(rows::_CubicalRowRepresentatives, face::Integer)
-    return iszero(rows.links[face] & _CUBICAL_ROW_REDIRECT) ? face : rows.grades[face]
+    return iszero(rows.links[face] & _CUBICAL_ROW_REDIRECT) ? face :
+           _cubical_redirect_face(rows.grades, rows.grades[face])
 end
 
 @inline function _unresolved_cubical_cofacet(links, edge, mask, offsets)
@@ -375,7 +384,7 @@ function _resolve_cubical_dependencies!(rows, retained, redirects, stack, offset
         end
         if !iszero(direction) && iszero(third) && (iszero(first) || iszero(second))
             push!(redirects, face)
-            grades[face] = first | second
+            grades[face] = _cubical_redirect_value(grades, first | second)
             links[face] = direction | _CUBICAL_ROW_REDIRECT
         else
             push!(retained, face)
@@ -416,7 +425,7 @@ function _cubical_resolved_rows(columns, grades, links, offsets, width, limit)
         links[face] &= ~_CUBICAL_ROW_RETAINED
     end
     @inbounds for face in redirects
-        representative = grades[face]
+        representative = _cubical_redirect_face(grades, grades[face])
         grades[face] = iszero(representative) ? 0 : grades[representative]
         links[face] &= ~_CUBICAL_ROW_REDIRECT
     end
@@ -796,7 +805,7 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
         if length(columns) <= nvertices ÷ 16
             # Redirections temporarily hold full cell IDs. Free the high
             # bits only when the sparse pass needs the wider field.
-            if length(grades) > _CUBICAL_GRADE_MASK
+            if length(grades) > 2 * Int(_CUBICAL_GRADE_MASK) - 1
                 links = Vector{UInt8}(undef, length(grades))
                 @inbounds @simd for i in eachindex(grades)
                     word = grades[i]

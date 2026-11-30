@@ -1161,10 +1161,10 @@ function _bucket_cubical_vertex_prefixes(values, lo, hi)
 
     # The arithmetic prefix is monotone even across zero. The original
     # grades resolve ties, so no value is rounded for persistence.
-    counts = zeros(Int, 32)
+    counts = zeros(Int, 256)
     @inbounds for value in values
         prefix = _cubical_quantized_prefix(value, lower, scale)
-        counts[Int(prefix >>> 27) + 1] += 1
+        counts[Int(prefix >>> 24) + 1] += 1
     end
     largest = maximum(counts)
     if largest > length(values) ÷ 2
@@ -1175,7 +1175,7 @@ function _bucket_cubical_vertex_prefixes(values, lo, hi)
     words = Vector{UInt64}(undef, length(values))
     @inbounds for i in eachindex(values)
         prefix = _cubical_quantized_prefix(values[i], lower, scale)
-        bucket = Int(prefix >>> 27) + 1
+        bucket = Int(prefix >>> 24) + 1
         slot = positions[bucket]
         words[slot] = (prefix << 32) | UInt64(i)
         positions[bucket] = slot + 1
@@ -1207,15 +1207,15 @@ function _rank_normalized_cubical_volume(data::Array{T,3}) where {T}
 end
 
 function _radix_cubical_prefixes!(words, scratch, counts, first, last)
-    # The bucket fixes the upper five bits, leaving three nine-bit digits.
+    # The bucket fixes the upper byte, leaving three more bytes.
     # Count them in one read before the stable passes.
     fill!(counts, 0)
-    mask = UInt64(511)
+    mask = UInt64(255)
     @inbounds for i in first:last
         prefix = words[i] >>> 32
         counts[Int(prefix & mask) + 1, 1] += 1
-        counts[Int((prefix >>> 9) & mask) + 1, 2] += 1
-        counts[Int((prefix >>> 18) & mask) + 1, 3] += 1
+        counts[Int((prefix >>> 8) & mask) + 1, 2] += 1
+        counts[Int((prefix >>> 16) & mask) + 1, 3] += 1
     end
     n = last - first + 1
     from, to = first, 1
@@ -1234,7 +1234,7 @@ function _radix_cubical_prefixes!(words, scratch, counts, first, last)
             end
         end
         uniform && continue
-        shift = 32 + 9(pass - 1)
+        shift = 32 + 8(pass - 1)
         for i in from:(from + n - 1)
             word = input[i]
             digit = Int((word >>> shift) & mask) + 1
@@ -1257,7 +1257,16 @@ function _emit_cubical_rank_range!(ranks, levels, values, order, i, last, k, ref
             while next <= last && (order[next] >>> 32) == prefix
                 next += 1
             end
-            if next == i + 2
+            if next == i + 1
+                # This prefix occurs once, so its grade starts a new rank.
+                vertex = order[i] % UInt32
+                previous = values[vertex]
+                k += 1
+                levels[k] = previous
+                ranks[vertex] = k
+                i = next
+                continue
+            elseif next == i + 2
                 if values[order[i + 1] % UInt32] < values[order[i] % UInt32]
                     order[i], order[i + 1] = order[i + 1], order[i]
                 end
@@ -1299,7 +1308,7 @@ function _rank_cubical_volume(data::Array{T,3}) where {T}
         k = _emit_cubical_rank_range!(ranks, levels, values, words, 1, length(words), k, false)
     else
         scratch = Vector{UInt64}(undef, maximum(buckets))
-        counts = Matrix{Int}(undef, 512, 3)
+        counts = Matrix{Int}(undef, 256, 3)
         start = 1
         for count in buckets
             iszero(count) && continue

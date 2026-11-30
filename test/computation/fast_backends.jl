@@ -1629,4 +1629,21 @@ end
     full_id = PH._CUBICAL_GRADE_MASK + UInt32(42)
     reps = PH._CubicalRowRepresentatives(UInt32[full_id], UInt8[PH._CUBICAL_ROW_REDIRECT])
     @test reps[1] == full_id
+
+    words = zeros(UInt32, 1)
+    packed = PH._CubicalGradeWords(words)
+    links = PH._CubicalLinkWords(words)
+    packed_reps = PH._CubicalRowRepresentatives(packed, links)
+    for id in (0, 1, full_id, 2 * Int(PH._CUBICAL_GRADE_MASK) - 1)
+        packed[1] = PH._cubical_redirect_value(packed, id)
+        links[1] = PH._CUBICAL_ROW_REDIRECT
+        @test packed_reps[1] == id
+    end
+
+    words = copy(vec(f.cubemap))
+    packed = PH._CubicalGradeWords(words)
+    columns, links, offsets = PH._cubical_columns_in_cell_order(f, primal, dual, packed, keys, PH._CubicalLinkWords(words))
+    before = copy(words)
+    @test PH._cubical_resolved_rows(columns, packed, links, offsets, size(f.cubemap, 1), 5) === nothing
+    @test words == before
 end

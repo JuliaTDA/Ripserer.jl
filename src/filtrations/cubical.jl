@@ -87,6 +87,41 @@ end
     return nothing
 end
 
+# Unsigned grades have exact, associative maxima. Independent iterations
+# let the compiler vectorize the interleaved stores along each line.
+@inline function _write_cubemap_line!(output, start, input::Array{<:Unsigned}, width, line)
+    @inbounds @simd for x in 1:(width - 1)
+        left, right = input[line + x], input[line + x + 1]
+        output[start + 2x - 1] = left
+        output[start + 2x] = max(left, right)
+    end
+    @inbounds output[start + 2width - 1] = input[line + width]
+    return nothing
+end
+
+@inline function _write_cubemap_line!(output, start, input::Array{<:Unsigned}, width, line, adjacent)
+    @inbounds @simd for x in 1:(width - 1)
+        left = max(input[line + x], input[adjacent + x])
+        right = max(input[line + x + 1], input[adjacent + x + 1])
+        output[start + 2x - 1] = left
+        output[start + 2x] = max(left, right)
+    end
+    @inbounds output[start + 2width - 1] = max(input[line + width], input[adjacent + width])
+    return nothing
+end
+
+@inline function _write_cubemap_line!(output, start, input::Array{<:Unsigned}, width, line, adjacent, above, opposite)
+    @inbounds @simd for x in 1:(width - 1)
+        left = max(input[line + x], input[adjacent + x], input[above + x], input[opposite + x])
+        right = max(input[line + x + 1], input[adjacent + x + 1], input[above + x + 1], input[opposite + x + 1])
+        output[start + 2x - 1] = left
+        output[start + 2x] = max(left, right)
+    end
+    @inbounds output[start + 2width - 1] = max(input[line + width], input[adjacent + width],
+                                               input[above + width], input[opposite + width])
+    return nothing
+end
+
 function _stream_cubemap(input)
     output = similar(input, size(input) .* 2 .- 1)
     return _stream_cubemap!(output, input)
