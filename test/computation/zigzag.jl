@@ -127,6 +127,24 @@ end
     @test_throws ArgumentError zigzag_persistence([:add => (1,)]; initial)
 end
 
+@testset "Batch zigzag on a graph with spanning forest exchanges" begin
+    initial = [(1, 2), (1, 3), (2, 3), (2, 4), (3, 4)]
+    events = [
+        :remove => (2, 3), :add => (1, 4), :remove => (1, 2), :add => (2, 3),
+        :remove => (3, 4), :remove => (2, 4), :remove => (1, 4), :remove => (4,),
+        :add => (4,), :add => (3, 4), :add => (2, 4), :add => (1, 2),
+    ]
+    signature(diagrams) = [
+        [(birth(b), death(b), hasproperty(b, :right_censored)) for b in d] for d in diagrams
+    ]
+    for steps in 0:length(events), dim_max in 0:2
+        prefix = @view events[1:steps]
+        batch = zigzag_persistence(prefix; initial, dim_max)
+        online = zigzag_persistence((event for event in prefix); initial, dim_max)
+        @test signature(batch) == signature(online)
+    end
+end
+
 @testset "Cycle histories survive boundary deletion and reuse" begin
     state = ZigzagPersistence(; initial=[(1, 2), (2, 3), (3, 4)], reps=true)
     events = [:remove => (2, 3), :add => (1, 4), :add => (2, 3), :remove => (1, 2),

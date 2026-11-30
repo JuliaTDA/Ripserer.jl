@@ -129,7 +129,11 @@ end
 function _zz_batch_reduce!(intervals, batch, original, steps)
     # One extra homology degree is needed because some coned pairs lower
     # the dimension after mapping to the original sequence.
-    top = min(maximum(batch.dimension), length(intervals) + 1)
+    max_dimension = maximum(batch.dimension)
+    if max_dimension <= 2
+        return _zz_graph_reduce!(intervals, batch, original, steps, max_dimension)
+    end
+    top = min(max_dimension, length(intervals) + 1)
     columns = [Int[] for _ in 1:top]
     for (id, dim) in enumerate(batch.dimension)
         1 <= dim <= top && push!(columns[dim], id)
