@@ -8,9 +8,11 @@ const _CUBICAL_GRADE_MASK = (UInt32(1) << _CUBICAL_LINK_SHIFT) - UInt32(1)
 
 # Large ranked volumes on one worker can share each word's low bits
 # between cell grades and later square ranks, with six direction bits above them.
-struct _CubicalGradeWords <: AbstractVector{UInt32}
+struct _CubicalGradeWords{Wide} <: AbstractVector{UInt32}
     words::Vector{UInt32}
 end
+
+_CubicalGradeWords(words) = _CubicalGradeWords{false}(words)
 
 Base.size(grades::_CubicalGradeWords) = size(grades.words)
 
@@ -328,6 +330,8 @@ end
 
 # Square links use only three bits for their apparent-pair direction.
 const _CUBICAL_ROW_REDIRECT = UInt8(0x20)
+const _CUBICAL_ROW_REDIRECT_HIGH = UInt8(0x08)
+const _CUBICAL_WIDE_REDIRECT_MAX = (1 << 28) - 3
 const _CUBICAL_ROW_RETAINED = UInt8(0x10)
 const _CUBICAL_ROW_RESOLVED = _CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_RETAINED
 
@@ -346,9 +350,21 @@ end
 @inline _cubical_redirect_value(::_CubicalGradeWords, representative) = (representative + 1) >>> 1
 @inline _cubical_redirect_face(::_CubicalGradeWords, value) = max(Int32(0), 2 * Int32(value) - Int32(1))
 
+@inline _cubical_redirect_link(_, _) = _CUBICAL_ROW_REDIRECT
+@inline function _cubical_redirect_link(::_CubicalGradeWords{true}, value)
+    return _CUBICAL_ROW_REDIRECT | (UInt8(value >>> _CUBICAL_LINK_SHIFT) << 3)
+end
+
+@inline _cubical_redirect_face(grades, value, _) = _cubical_redirect_face(grades, value)
+@inline function _cubical_redirect_face(grades::_CubicalGradeWords{true}, value, link)
+    high = UInt32(link & _CUBICAL_ROW_REDIRECT_HIGH) << (_CUBICAL_LINK_SHIFT - 3)
+    return _cubical_redirect_face(grades, value | high)
+end
+
 @inline function Base.getindex(rows::_CubicalRowRepresentatives, face::Integer)
-    return iszero(rows.links[face] & _CUBICAL_ROW_REDIRECT) ? face :
-           _cubical_redirect_face(rows.grades, rows.grades[face])
+    link = rows.links[face]
+    return iszero(link & _CUBICAL_ROW_REDIRECT) ? face :
+           _cubical_redirect_face(rows.grades, rows.grades[face], link)
 end
 
 @inline function _unresolved_cubical_cofacet(links, edge, mask, offsets)
@@ -384,8 +400,9 @@ function _resolve_cubical_dependencies!(rows, retained, redirects, stack, offset
         end
         if !iszero(direction) && iszero(third) && (iszero(first) || iszero(second))
             push!(redirects, face)
-            grades[face] = _cubical_redirect_value(grades, first | second)
-            links[face] = direction | _CUBICAL_ROW_REDIRECT
+            value = _cubical_redirect_value(grades, first | second)
+            grades[face] = value
+            links[face] = direction | _cubical_redirect_link(grades, value)
         else
             push!(retained, face)
             links[face] = direction | _CUBICAL_ROW_RETAINED
@@ -407,7 +424,7 @@ function _cubical_resolved_rows(columns, grades, links, offsets, width, limit)
             if !_resolve_cubical_dependencies!(representatives, retained, redirects, stack, offsets, limit)
                 for face in redirects
                     grades[face] = _cubical_middle_death_grade(grades, face, width)
-                    links[face] &= ~_CUBICAL_ROW_REDIRECT
+                    links[face] &= ~(_CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_REDIRECT_HIGH)
                 end
                 for face in retained
                     links[face] &= ~_CUBICAL_ROW_RETAINED
@@ -425,9 +442,9 @@ function _cubical_resolved_rows(columns, grades, links, offsets, width, limit)
         links[face] &= ~_CUBICAL_ROW_RETAINED
     end
     @inbounds for face in redirects
-        representative = _cubical_redirect_face(grades, grades[face])
+        representative = _cubical_redirect_face(grades, grades[face], links[face])
         grades[face] = iszero(representative) ? 0 : grades[representative]
-        links[face] &= ~_CUBICAL_ROW_REDIRECT
+        links[face] &= ~(_CUBICAL_ROW_REDIRECT | _CUBICAL_ROW_REDIRECT_HIGH)
     end
 
     pivots = zeros(Int32, length(retained))
@@ -796,16 +813,18 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
     if reuse && !parallel && keys.levels <= _CUBICAL_GRADE_MASK &&
             length(filtration.data) >= (1 << 18) &&
             _cubical_square_rank_bound(size(filtration.data)) <= _CUBICAL_GRADE_MASK
-        row_grades = _CubicalGradeWords(grades)
+        needs_wide = length(grades) > 2 * Int(_CUBICAL_GRADE_MASK) - 1
+        packed_wide = needs_wide && length(grades) <= _CUBICAL_WIDE_REDIRECT_MAX
+        row_grades = packed_wide ? _CubicalGradeWords{true}(grades) : _CubicalGradeWords(grades)
         plan = _cubical_columns_in_cell_order(
             filtration, primal, dual, row_grades, keys, _CubicalLinkWords(grades)
         )
         columns, links, offsets = plan
         nvertices = length(filtration.data)
         if length(columns) <= nvertices ÷ 16
-            # Redirections temporarily hold full cell IDs. Free the high
-            # bits only when the sparse pass needs the wider field.
-            if length(grades) > 2 * Int(_CUBICAL_GRADE_MASK) - 1
+            # A redirected square can also use the spare bit beside its
+            # direction. Larger maps still need separate links.
+            if needs_wide && !packed_wide
                 links = Vector{UInt8}(undef, length(grades))
                 @inbounds @simd for i in eachindex(grades)
                     word = grades[i]

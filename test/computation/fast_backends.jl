@@ -1658,9 +1658,9 @@ end
     keys = PH._CubicalRankKeys{true}(length(levels), nothing)
     primal, dual = falses(size(f.cubemap)), falses(size(f.cubemap))
     PH._cubical_forests!(f, 0.0, 0.0, primal, dual, false, keys, levels)
-    function plan(independent)
+    function plan(independent; wide=false)
         words = copy(vec(f.cubemap))
-        row_grades = independent ? words : PH._CubicalGradeWords(words)
+        row_grades = independent ? words : PH._CubicalGradeWords{wide}(words)
         links = independent ? zeros(UInt8, length(words)) : PH._CubicalLinkWords(words)
         columns, links, offsets = PH._cubical_columns_in_cell_order(f, primal, dual, row_grades, keys, links)
         return PH._cubical_resolved_rows(columns, row_grades, links, offsets, size(f.cubemap, 1), 2length(data))
@@ -1668,6 +1668,7 @@ end
     shared = plan(false)
     @test shared !== nothing
     @test plan(true) == shared
+    @test plan(false; wide=true) == shared
 
     full_id = PH._CUBICAL_GRADE_MASK + UInt32(42)
     reps = PH._CubicalRowRepresentatives(UInt32[full_id], UInt8[PH._CUBICAL_ROW_REDIRECT])
@@ -1683,8 +1684,27 @@ end
         @test packed_reps[1] == id
     end
 
+    wide = PH._CubicalGradeWords{true}(zeros(UInt32, 1))
+    wide_links = PH._CubicalLinkWords(wide.words)
+    wide_reps = PH._CubicalRowRepresentatives(wide, wide_links)
+    narrow_max = 2 * Int(PH._CUBICAL_GRADE_MASK) - 1
+    for id in (0, 1, narrow_max, narrow_max + 2, PH._CUBICAL_WIDE_REDIRECT_MAX)
+        code = PH._cubical_redirect_value(wide, id)
+        wide[1] = code
+        wide_links[1] = UInt8(6) | PH._cubical_redirect_link(wide, code)
+        @test wide_reps[1] == id
+        @test wide_links[1] & UInt8(7) == 6
+    end
+
     words = copy(vec(f.cubemap))
     packed = PH._CubicalGradeWords(words)
+    columns, links, offsets = PH._cubical_columns_in_cell_order(f, primal, dual, packed, keys, PH._CubicalLinkWords(words))
+    before = copy(words)
+    @test PH._cubical_resolved_rows(columns, packed, links, offsets, size(f.cubemap, 1), 5) === nothing
+    @test words == before
+
+    words = copy(vec(f.cubemap))
+    packed = PH._CubicalGradeWords{true}(words)
     columns, links, offsets = PH._cubical_columns_in_cell_order(f, primal, dual, packed, keys, PH._CubicalLinkWords(words))
     before = copy(words)
     @test PH._cubical_resolved_rows(columns, packed, links, offsets, size(f.cubemap, 1), 5) === nothing
