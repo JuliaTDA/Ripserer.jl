@@ -263,9 +263,66 @@ function _build_dims!(dicts, triangulation, points, ::Val{D}, verbose) where {D}
     return nothing
 end
 
+@inline function _alpha_upper_inverse_bound(upper, ::Val{N}) where {N}
+    sums = zero(SVector{N,Float64})
+    @inbounds for i in N:-1:1
+        entry = 1.0
+        for j in (i + 1):N
+            entry += abs(upper[i, j]) * sums[j]
+        end
+        sums = Base.setindex(sums, entry / abs(upper[i, i]), i)
+    end
+    return maximum(sums)
+end
+
+@inline function _alpha_barycentric_mask(a, coefficients, upper, scale, ::Val{M}) where {M}
+    # The pivoted unit lower factor has an inverse row sum at most 2^(M - 1).
+    inverse_bound = (1 << (M - 1)) * _alpha_upper_inverse_bound(upper, Val(M))
+    magnitude = sum(abs, coefficients)
+    # Include cancellation when the face predicate forms an absolute center.
+    translation = 1 + maximum(abs, a) / sqrt(scale)
+    roundoff = 0x1p-35 * scale * inverse_bound * translation
+    roundoff < 0.125 || return UInt8(0), UInt8(0)
+    tolerance = roundoff * (1 + magnitude)
+    barycentric = (1 - sum(coefficients), Tuple(coefficients)...)
+    known = blocked = UInt8(0)
+    @inbounds for i in eachindex(barycentric)
+        v = barycentric[i]
+        known |= UInt8(abs(v) > tolerance) << (i - 1)
+        blocked |= UInt8(v < 0) << (i - 1)
+    end
+    return known, blocked
+end
+
+# The coface center projects onto the face center. For its opposite vertex,
+# squared distance to the face center minus the face radius squared is 2λh²,
+# where λ is its coface barycentric coordinate and h is its altitude.
+@inline function _alpha_coface_signs(pts::SVector{N,SVector{D,Float64}}) where {N,D}
+    a = first(pts)
+    m = N - 1
+    displacements = SMatrix{D,m}(ntuple(Val(D * m)) do i
+        vertex, axis = divrem(i - 1, D)
+        pts[vertex + 2][axis + 1] - a[axis + 1]
+    end)
+    gram = transpose(displacements) * displacements
+    scale = maximum(abs, gram)
+    # Leave headroom for the scale changes of the lower-dimensional faces.
+    if 0x1p-400 <= scale <= 0x1p400
+        fact = lu(gram; check=false)
+        if minimum(abs, diag(fact.U)) > sqrt(eps(Float64)) * scale
+            coefficients = fact \ (diag(gram) / 2)
+            return _alpha_barycentric_mask(a, coefficients, fact.U, scale, Val(m))
+        end
+    end
+    return UInt8(0), UInt8(0)
+end
+
 # Store the smallest squared grade of the immediate cofaces. A negative sign
 # records that an opposite vertex blocks the face's circumsphere.
 @inline function _alpha_record_facets!(facets, points, simplex::NTuple{N}, r2) where {N}
+    if N >= 4
+        return _alpha_record_barycentric_facets!(facets, points, simplex, r2)
+    end
     for i in 1:N
         face = TupleTools.deleteat(simplex, i)
         id = index(face)
@@ -273,6 +330,32 @@ end
         blocked = signbit(previous) || _alpha_inside(points[SVector(face)], points[simplex[i]])
         bound = min(r2, abs(previous))
         facets[id] = blocked ? -bound : bound
+    end
+    return nothing
+end
+
+@inline function _alpha_record_barycentric_facets!(facets, points, simplex::NTuple{N}, r2) where {N}
+    ids = _alpha_facet_ids(simplex)
+    bounds = map(id -> get(facets, id, Inf), ids)
+    known, blocked_mask = if count(!signbit, bounds) >= 2
+        _alpha_coface_signs(points[SVector(simplex)])
+    else
+        UInt8(0), UInt8(0)
+    end
+    @inbounds for i in 1:N
+        previous = bounds[i]
+        blocked = signbit(previous)
+        if !blocked
+            bit = UInt8(1) << (i - 1)
+            if iszero(known & bit)
+                face = TupleTools.deleteat(simplex, i)
+                blocked = _alpha_inside(points[SVector(face)], points[simplex[i]])
+            else
+                blocked = !iszero(blocked_mask & bit)
+            end
+        end
+        bound = min(r2, abs(previous))
+        facets[ids[i]] = blocked ? -bound : bound
     end
     return nothing
 end

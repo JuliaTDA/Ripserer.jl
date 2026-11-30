@@ -141,6 +141,39 @@ else
         @test all(isempty, grades[2:end])
     end
 
+    @testset "Barycentric Alpha facet signs and geometric fallback" begin
+        PH = TDARipserer
+        a = SA[0.0, 0.0, 0.0, 0.0]
+        b = SA[2.0, 0.0, 0.0, 0.0]
+        c = SA[0.0, 2.0, 0.0, 0.0]
+        opposite(z) = SA[0.0, 1.0, z, 0.0]
+        for z in (0.5, 2.0)
+            p = opposite(z)
+            @test PH._alpha_inside(SVector(a, b, c), p) == (z < 1)
+            for (points, bit) in ((SVector(a, b, c, p), 0x08), (SVector(p, a, b, c), 0x01))
+                known, blocked = PH._alpha_coface_signs(points)
+                @test !iszero(known & bit)
+                @test !iszero(blocked & bit) == (z < 1)
+            end
+        end
+
+        regular = SVector(a, b, c, opposite(0.5))
+        @test first(PH._alpha_coface_signs(map(p -> p .+ 0x1p40, regular))) == 0
+        @test first(PH._alpha_coface_signs(map(p -> p * 0x1p-210, regular))) == 0
+        simplex = (4, 3, 2, 1)
+        ids = PH._alpha_facet_ids(simplex)
+        for z in (0.0, prevfloat(1.0), 1.0, nextfloat(1.0))
+            p = opposite(z)
+            known, _ = PH._alpha_coface_signs(SVector(a, b, c, p))
+            @test iszero(known & 0x08)
+            points = [p, c, b, a]
+            facets = Dict{Int,Float64}()
+            PH._alpha_record_facets!(facets, points, simplex, 3.0)
+            expected = PH._alpha_inside(SVector(a, b, c), p) ? -3.0 : 3.0
+            @test facets[ids[4]] == expected
+        end
+    end
+
     @testset "Cartesian Alpha grades keep the Qhull simplices" begin
         PH = TDARipserer
         for exponent in (-18, 0, 7), scales in (SA[1.0,1.0,1.0], SA[1.0,2.0,8.0], SA[4.0,8.0,1.0])
