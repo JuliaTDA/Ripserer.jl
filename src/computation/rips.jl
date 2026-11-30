@@ -72,7 +72,10 @@ function _terminal_rips_pairs(
     # Choose this after collapse so its adaptive sweep retains the same graph.
     reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips
     cutoff = reusable && n > 1024 ? 16n : _packed_rips_adjacency_cutoff(n, reusable)
-    if n <= 2048 && nnz(adj) >= cutoff
+    # Collapsed graphs can reuse packed cofacets beyond 2,048 vertices
+    # while keeping the previous maximum of 32 MiB for the dense grades.
+    fits = n <= 2048 || (reusable && Int64(n) * n * sizeof(T) <= (32 << 20))
+    if fits && nnz(adj) >= cutoff
         grades = Matrix(adj)
         dense = Rips{I,T,typeof(grades)}(grades, threshold(rips))
         if reusable

@@ -1628,6 +1628,34 @@ end
     @test isnothing(PH._terminal_rips_pairs(narrow, false))
 end
 
+@testset "Packed Rips cofacets respect the dense grade footprint" begin
+    n = 2304
+    grades = spzeros(Float32, n, n)
+    for vertex in 1:n, step in 1:8
+        neighbor = mod1(vertex + step, n)
+        grades[vertex, neighbor] = grades[neighbor, vertex] = 1 + mod(vertex + 2neighbor, 4)
+    end
+    for T in (Float32, Float64)
+        adj = SparseMatrixCSC{T,Int}(grades)
+        threshold = T(3)
+        collapsed = EdgeCollapsedRips{Int64,T}(adj, threshold)
+        pairs = PH._terminal_rips_pairs(collapsed, false)
+        if T === Float32
+            @test pairs isa PH._RipsApparentPairs
+        else
+            @test isnothing(pairs)
+        end
+        sparse_rips = Rips{Int64,T,typeof(adj)}(adj, threshold)
+        actual = ripserer(collapsed; dim_max=3, reps=0:2)
+        expected = ripserer(sparse_rips; dim_max=3, reps=0:2)
+        @test _simplex_signature.(actual) == _simplex_signature.(expected)
+        @test representative.(actual[2]) == representative.(expected[2])
+    end
+    grades[1, 2] = grades[2, 1] = 0
+    dropzeros!(grades)
+    @test isnothing(PH._terminal_rips_pairs(EdgeCollapsedRips{Int64,Float32}(grades, 3f0), false))
+end
+
 @testset "Adaptive backward collapse preserves exact barcodes" begin
     rng = Xoshiro(73619)
     cloud = randn(rng, 4, 144)
