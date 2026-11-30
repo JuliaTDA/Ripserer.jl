@@ -71,6 +71,7 @@ export Mod,
     planar_h2_integral_barcode,
     planar_row_path,
     planar_wedge_type,
+    planar_small_wedge_type,
     planar_marked_wedge_type,
     planar_moore_type,
     planar_one_loop_type,
@@ -120,6 +121,7 @@ include("computation/integral_boundary.jl")
 include("computation/planar_h2_integral.jl")
 include("computation/planar_h2_integral_barcode.jl")
 include("computation/planar_moore_type.jl")
+include("computation/planar_small_wedge_type.jl")
 include("computation/planar_convex_h1.jl")
 include("computation/binary_algebra.jl")
 include("computation/zigzag.jl")

@@ -138,6 +138,7 @@ filled.decomposition  # (two_spheres=0, three_spheres=0, moore_orders=BigInt[])
 
 ```@docs
 planar_wedge_type
+planar_small_wedge_type
 planar_marked_wedge_type
 ```
 
