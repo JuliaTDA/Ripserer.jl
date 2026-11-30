@@ -1651,6 +1651,21 @@ end
 
 
 
+@testset "Cubical large contact buffers preserve the bucket order" begin
+    n = (1 << 20) + 8
+    keys = PH._CubicalRankKeys(4n)
+    scans = Ref(0)
+    function scan(visit)
+        scans[] += 1
+        for i in 1:n
+            visit(UInt32(1 + iseven(i)), UInt32(i))
+        end
+    end
+    (codes,) = PH._cubical_candidate_groups(scan, keys, Val(true), nothing, Val(true))
+    @test scans[] == 1
+    @test codes == vcat(UInt32.(2:2:n), UInt32.(1:2:n))
+end
+
 @testset "Cubical reachable rows with separate links" begin
     data = [sin(x / 3) + cos(y / 4) + sin(z / 5) for x in 1:14, y in 1:15, z in 1:16]
     ranks, levels = PH._rank_cubical_volume(data)

@@ -316,7 +316,8 @@ function _cubical_candidate_groups(
     ::Val{Capture}=Val(false)
 ) where {F,Descending,Capture}
     positions = _cubical_positions(keys)
-    limit = Capture ? min(keys.levels ÷ 4, 1 << 20) : 0
+    # Keeping up to 32 MiB of contacts avoids repeating the grid scan.
+    limit = Capture ? min(keys.levels ÷ 4, 1 << 22) : 0
     records = Capture ? UInt64[] : nothing
     scan() do grade, code
         @inbounds positions[grade] += 1
