@@ -359,7 +359,13 @@ end
 
 # sorted set xor but output is a seperate vector so no buffer needs to be used
 function sset_xor2!(out::Vector{RankT}, a::Vector{RankT}, b::Vector{RankT})
-    na = length(a); nb = length(b)
+    na, nb = length(a), length(b)
+    if na == 0 || nb == 0
+        source = na == 0 ? b : a
+        resize!(out, length(source))
+        copyto!(out, source)
+        return out
+    end
     length(out) < na + nb && resize!(out, na + nb)
     i = 1; j = 1; o = 0
     @inbounds while i <= na && j <= nb
@@ -1104,8 +1110,6 @@ mutable struct RState
 
     bar::Vector{RankT} # r \partial x (called bar because notation was origonally r\partial = \overline{\partial})
     buf::Vector{RankT} # buffer for xor
-    touched::Vector{RankT} # snapshot of Ri[y]
-    others::Vector{RankT} # bar \ {j} : entries whose Ri needs updating
     removed::Vector{RankT} # keys removed from R
     topbar::Vector{RankT} # r \partial for n+1 dimensional simplices
     swapbuf::Vector{RankT} # buffer
@@ -1173,10 +1177,9 @@ function remove_maximal!(st::RState, Rd::SetDict, Rid::SetDict, y::RankT, apply_
     removed = st.removed
     empty!(removed)
     uslot = sd_slot(Rid, y)
-    touched = st.touched
-    empty!(touched)
-    append!(touched, sd_set(Rid, uslot)) # Ri[y]
-    sd_delete!(Rid, y) # y dies
+    # Only R changes during this loop. Keep the inverse column live until
+    # all of its rows have been updated.
+    touched = sd_set(Rid, uslot)
     @inbounds for z in touched
         zslot = sd_slot(Rd, z) # never 0: z in Ri[y] means y in R[z], so z is a key of R
         sd_remove_elem!(Rd, zslot, y)
@@ -1186,6 +1189,7 @@ function remove_maximal!(st::RState, Rd::SetDict, Rid::SetDict, y::RankT, apply_
             push!(removed, z)
         end
     end
+    sd_delete!(Rid, y)
     return nothing
 end
 
@@ -1195,16 +1199,8 @@ function replace_pivot!(st::RState, Rd::SetDict, Rid::SetDict, bar::Vector{RankT
     empty!(removed)
     uslot = sd_slot(Rid, j) # never 0: j = bar[end], same as remove_maximal!
 
-    touched = st.touched
-    empty!(touched)
-    append!(touched, sd_set(Rid, uslot)) # Ri[j]
-
-    others = st.others # others = bar \ {j}
-    empty!(others)
-    @inbounds for y in bar
-        y == j && continue
-        push!(others, y)
-    end
+    # The pivot's inverse column is unchanged until the final deletion.
+    touched = sd_set(Rid, uslot)
 
     @inbounds for z in touched
         zslot = sd_slot(Rd, z) # never 0: z in Ri[j] means j in R[z], so z is a key of R
@@ -1218,10 +1214,15 @@ function replace_pivot!(st::RState, Rd::SetDict, Rid::SetDict, bar::Vector{RankT
     buf = st.buf
 
     K = length(touched)
-    @inbounds for y in others
+    @inbounds for i in 1:(length(bar) - 1)
+        y = bar[i]
         # never 0: y in bar means y is an element of some R set, so a key of Ri
         sy = sd_set(Rid, sd_slot(Rid, y))
-        if K * 128 < length(sy) # toggle is faster when touched is significalty smaller than sy
+        if K == length(sy) == 1 && sy[1] == touched[1]
+            sd_delete!(Rid, y)
+            continue
+        end
+        if K * 128 < length(sy) # toggle is faster when touched is significantly smaller than sy
             for z in touched
                 sset_toggle!(sy, z)
             end
@@ -1237,11 +1238,11 @@ end
 
 # handles r partial x \neq 0 for x of dimension d
 # sdiam = simplex diam, used to store pair
-function resolve_bar!(st::RState, d::Int, bar::Vector{RankT}, sdiam::ValueT)
+function resolve_bar!(st::RState, d::Int, bar::Union{Vector{RankT},RankT}, sdiam::ValueT)
     Rd = st.R[d - 1]
     Rid = st.Ri[d - 1]
     apply_cs = st.cson && (d - 1 == st.csdim)
-    j = @inbounds bar[end]
+    j = bar isa RankT ? bar : @inbounds(bar[end])
     jdiam = lvl_diam_of(st, d - 1, j)
 
     # j is the birth simplex of the interval, recorded before its pool slot is freed
@@ -1255,7 +1256,7 @@ function resolve_bar!(st::RState, d::Int, bar::Vector{RankT}, sdiam::ValueT)
         end
     end
 
-    if length(bar) == 1
+    if bar isa RankT || length(bar) == 1
         remove_maximal!(st, Rd, Rid, j, apply_cs)
     else
         replace_pivot!(st, Rd, Rid, bar, j, apply_cs)
@@ -1456,12 +1457,22 @@ function collect_edge_candidates!(st::RState, verts::Vector{Int32})
     return nothing
 end
 
-@inline function active_seeds(s, w, ::Val{Edge}) where {Edge}
-    if Edge
-        a, b = @inbounds s.edge_seeds[Int(w) + 1]
-        return iszero(b) ? (a,) : (a, b)
-    end
-    return @inbounds s.seedlists[Int(w) + 1]
+# A released slot is empty until the current edge is finished. Positive
+# ranks encode singleton supports; -1 signals a longer vector.
+@inline function edge_atom(sd::SetDict, slot::SlotT)
+    iszero(slot) && return RankT(0)
+    atom = @inbounds sd.sing[slot]
+    iszero(atom) || return atom
+    return isempty(sd_set(sd, slot)) ? RankT(0) : RankT(-1)
+end
+
+@inline function edge_xor_atom(sd::SetDict, xslot, a, b)
+    x, y, z = edge_atom(sd, xslot), edge_atom(sd, a), edge_atom(sd, b)
+    (x | y | z) < 0 && return RankT(-1)
+    x == y && return z
+    y == z && return x
+    x == z && return y
+    return RankT(-1)
 end
 
 # The edge graph contains exactly the earlier edges. A common neighbor
@@ -1568,13 +1579,23 @@ function reduce_active!(st::RState, xrank::RankT, xidx::CombT, verts::Vector{Int
     dirty = false
     @inbounds for t in eachindex(s.verts) # for each candidate vertex
         w = s.verts[t]
-        sdw = active_seeds(s, w, Val(Edge))
-        seeded_is_noop(Rn, xslot, sdw) && continue
         if Edge
+            a, b = s.edge_seeds[Int(w) + 1]
+            pivot = edge_xor_atom(Rn, xslot, a, b)
+            iszero(pivot) && continue
             merge_vertex!(st.coface_buf, verts, 2, w)
-            dirty |= process_seeded!(st, xslot, sdw, sdiam)
-        elseif coface_ready!(st.coface_buf, verts, m, w, xidx, sdiam, mat, binom)
-            dirty |= process_seeded!(st, xslot, sdw, sdiam)
+            if pivot > 0
+                resolve_bar!(st, 2, pivot, sdiam)
+                dirty = true
+            else
+                dirty |= process_seeded!(st, xslot, iszero(b) ? (a,) : (a, b), sdiam)
+            end
+        else
+            seeds = s.seedlists[Int(w) + 1]
+            seeded_is_noop(Rn, xslot, seeds) && continue
+            if coface_ready!(st.coface_buf, verts, m, w, xidx, sdiam, mat, binom)
+                dirty |= process_seeded!(st, xslot, seeds, sdiam)
+            end
         end
     end
 
@@ -1642,8 +1663,8 @@ function redzed(dist::DistanceMatrix, n::Int; threshold::Real = Inf,
                 edges,                                                 # edges
                 FaceSlot(0), false, 0,                             # csmap..csdim
                 UnionFind(nv),                                         # uf
-                RankT[], RankT[], RankT[], RankT[], RankT[], RankT[], RankT[],
-                                     # bar buf touched others removed topbar swapbuf
+                RankT[], RankT[], RankT[], RankT[], RankT[],
+                                     # bar buf removed topbar swapbuf
                 ActiveReg(n + 1, face_universe),                       # act
                 SeedState(nv, words, n == 1),                                  # seeds
                 zeros(UInt64, words, nv),                              # rbits
