@@ -369,6 +369,54 @@ end
     end
 end
 
+@testset "Initial cubical supports over F₂" begin
+    function occupied_rows(tree)
+        result = Int32[]
+        while true
+            row = PH._first_cubical_row(tree, 1)
+            iszero(row) && return result
+            push!(result, row)
+            PH._flip_cubical_row!(tree, row)
+        end
+    end
+
+    offsets = (1, 2, 3, 4, 5, 6)
+    for incident in 0:4, rows in Iterators.product(ntuple(_ -> 0:4, incident)...)
+        links = UInt8[(1 << incident) - 1]
+        ranks = UInt32[0, rows...]
+        expected = Int32[row for row in 1:4 if isodd(count(==(row), rows))]
+        expected_pivot = isempty(expected) ? 0 : first(expected)
+        for busy in (false, true)
+            tree = PH._CubicalPivotTree(4)
+            tag = PH._cubical_tail_tag(tree)
+            pivots = zeros(Int32, 4)
+            supports = NTuple{3,Int32}[]
+            if busy && !iszero(expected_pivot)
+                pivots[expected_pivot] = tag
+            end
+            pivot, finalized =
+                PH._cubical_begin_column!(tree, pivots, supports, 1, links, offsets, ranks, tag)
+            @test pivot == expected_pivot
+            if isempty(expected)
+                @test finalized && isempty(occupied_rows(tree))
+            elseif busy
+                @test !finalized && occupied_rows(tree) == expected
+            else
+                @test finalized && isempty(occupied_rows(tree))
+                entry = pivots[pivot]
+                tail = if entry == tag
+                    Int32[]
+                elseif entry > tag
+                    Int32[entry - tag]
+                else
+                    filter(!iszero, collect(supports[-entry]))
+                end
+                @test tail == expected[2:end]
+            end
+        end
+    end
+end
+
 @testset "Cubical row redirects preserve chains, ties and rollback" begin
     grades = PH._CubicalGradeWords(zeros(UInt32, 125))
     links = PH._CubicalLinkWords(grades.words)

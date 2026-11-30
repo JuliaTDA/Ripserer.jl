@@ -641,17 +641,6 @@ function _project_compact_cubical_rows!(
     return pivots, supports, destination[], forward
 end
 
-@inline function _add_ranked_cubical_cofacets!(tree, edge, pivot, cofacets, offsets, ranks)
-    @inbounds mask = cofacets[edge]
-    while !iszero(mask)
-        d = trailing_zeros(mask)
-        mask &= mask - UInt8(1)
-        @inbounds row = Int(ranks[_cubical_rank_slot(ranks, edge + offsets[d + 1])])
-        (iszero(row) || row == pivot) || _flip_cubical_row!(tree, row)
-    end
-    return nothing
-end
-
 @inline function _save_cubical_tail_word!(reduced::Vector{Int32}, word, bits)
     while !iszero(bits)
         push!(reduced, 64word + trailing_zeros(bits) + 1)
@@ -990,6 +979,56 @@ _cubical_middle_result(entries::Vector{PersistenceInterval}, output, levels, gra
 _cubical_middle_result(entries::Vector{NTuple{4,UInt32}}, output, levels, grades, width) =
     _CubicalMiddlePairs(entries)
 
+@inline function _cubical_take_cofacet(mask, edge, offsets, ranks)
+    iszero(mask) && return Int32(0), mask
+    id = edge + @inbounds offsets[trailing_zeros(mask) + 1]
+    row = @inbounds ranks[_cubical_rank_slot(ranks, id)]
+    return Int32(row), mask & (mask - UInt8(1))
+end
+
+@inline function _cubical_begin_column!(tree, pivots, supports, edge, links, offsets, ranks, tag)
+    mask = @inbounds links[edge]
+    # An edge in 3D has at most four incident squares.
+    a, mask = _cubical_take_cofacet(mask, edge, offsets, ranks)
+    b, mask = _cubical_take_cofacet(mask, edge, offsets, ranks)
+    c, mask = _cubical_take_cofacet(mask, edge, offsets, ranks)
+    d, _ = _cubical_take_cofacet(mask, edge, offsets, ranks)
+    a, b = minmax(a, b)
+    c, d = minmax(c, d)
+    a, c = minmax(a, c)
+    b, d = minmax(b, d)
+    b, c = minmax(b, c)
+    # Equal rows cancel in F₂. Pivot selection ignores absent rows.
+    a == b && (a = b = Int32(0))
+    b == c && (b = c = Int32(0))
+    c == d && (c = d = Int32(0))
+    pivot, first, second, third = if !iszero(a)
+        a, b, c, d
+    elseif !iszero(b)
+        b, c, d, Int32(0)
+    else
+        iszero(c) ? (d, Int32(0), Int32(0), Int32(0)) : (c, d, Int32(0), Int32(0))
+    end
+    iszero(pivot) && return 0, true
+    if @inbounds iszero(pivots[pivot])
+        # A free pivot can store its remaining rows directly.
+        # Any hole besides a leading zero comes from cancellation of a
+        # pair, leaving at most one row after the pivot.
+        if iszero(first) || iszero(second)
+            @inbounds pivots[pivot] = tag + (first | second | third)
+        else
+            push!(supports, (first, second, third))
+            @inbounds pivots[pivot] = -length(supports)
+        end
+        return Int(pivot), true
+    end
+    _flip_cubical_row!(tree, Int(pivot))
+    iszero(first) || _flip_cubical_row!(tree, Int(first))
+    iszero(second) || _flip_cubical_row!(tree, Int(second))
+    iszero(third) || _flip_cubical_row!(tree, Int(third))
+    return Int(pivot), false
+end
+
 function _reduce_cubical_tree_columns!(
     tree, pivots, supports, row_offset, filtration, cutoff, verbose, keys, levels, output,
     grades, columns, links, offsets, rows, ranks, width, entries
@@ -1009,9 +1048,9 @@ function _reduce_cubical_tree_columns!(
     grid = CartesianIndices(filtration.cubemap)
     verbose && (progress = Progress(length(columns); desc="Computing cubical H₁ intervals... "))
     @inbounds for edge in columns
-        _add_ranked_cubical_cofacets!(tree, edge, 0, links, offsets, ranks)
-        pivot = _first_cubical_row(tree, 1)
-        while !iszero(pivot)
+        pivot, finalized =
+            _cubical_begin_column!(tree, pivots, supports, edge, links, offsets, ranks, tag)
+        while !finalized && !iszero(pivot)
             previous = pivots[pivot]
             if previous < 0
                 _flip_cubical_row!(tree, pivot)
@@ -1034,7 +1073,7 @@ function _reduce_cubical_tree_columns!(
             end
             pivot = _first_cubical_row(tree, pivot)
         end
-        if !iszero(pivot)
+        if !finalized && !iszero(pivot)
             _flip_cubical_row!(tree, pivot)
             pivots[pivot] = _store_cubical_tail!(reduced, starts, tree, pivot)
         end
