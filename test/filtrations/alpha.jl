@@ -206,6 +206,47 @@ else
         @test PH._alpha_cartesian_ranks(points) === nothing
     end
 
+    @testset "Direct Cartesian Alpha triangulation" begin
+        step = SA[0.25, 0.5, 1.0]
+        shape = (4, 5, 6)
+        points = [SA[x, y, z] .* step .+ SA[-1.0, 0.75, 2.0]
+                  for x in 1:shape[1] for y in 1:shape[2] for z in 1:shape[3]]
+        shuffle!(MersenneTwister(290311), points)
+        direct = Alpha(points; threshold=Inf, triangulation=:cartesian)
+        @test direct.points == points
+        @test length(direct.dicts[4]) == 6 * prod(shape .- 1)
+
+        function face_grade(vertices)
+            corners = points[SVector(vertices)]
+            extent = reduce((a, b) -> max.(a, b), corners) -
+                     reduce((a, b) -> min.(a, b), corners)
+            return 2 * sqrt(0.25 * sum(abs2, extent))
+        end
+        for dimension in 1:3
+            @test all(direct.dicts[dimension + 1]) do (id, grade)
+                grade == face_grade(TDARipserer._vertices(id, Val(dimension + 1)))
+            end
+        end
+        endpoints(diagrams) = [sort!([(birth(bar), death(bar)) for bar in diagram])
+                               for diagram in diagrams]
+        for threshold in (nothing, 0.6, 1.05, Inf), modulus in (2, 3), cutoff in (0.0, 0.02)
+            options = (; threshold, modulus, cutoff, dim_max=3)
+            reference = ripserer(Alpha, points; options...)
+            alternative = ripserer(Alpha, points; options..., triangulation=:cartesian)
+            @test endpoints(alternative) == endpoints(reference)
+        end
+        represented = ripserer(direct; dim_max=2, reps=true)
+        @test endpoints(represented) == endpoints(ripserer(direct; dim_max=2))
+        wide = Alpha{Int128}(SVector{3,Float32}.(points); threshold=Inf, triangulation=:cartesian)
+        @test wide.dicts == direct.dicts
+        @test_throws ArgumentError Alpha(points; triangulation=:invalid)
+        @test_throws ArgumentError Alpha(points[1:end - 1]; triangulation=:cartesian)
+        @test_throws ArgumentError Alpha(vcat(points[1:end-1], [points[1]]); triangulation=:cartesian)
+        @test_throws ArgumentError Alpha([SA[p[1], p[2]] for p in points]; triangulation=:cartesian)
+        stretched = [p .* SA[1.5, 1.0, 1.0] for p in points]
+        @test_throws ArgumentError Alpha(stretched; triangulation=:cartesian)
+    end
+
     @testset "Planar sites in three-dimensional coordinates" begin
         points = [(x + y / 17, y + x / 13) for x in 1:5 for y in 1:4]
         expected = ripserer(Alpha, points; dim_max=2, threshold=Inf)
