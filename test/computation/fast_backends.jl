@@ -1403,3 +1403,30 @@ end
         end
     end
 end
+
+@testset "Dense Rips column assembly preserves ordered faces" begin
+    n = 38
+    data = zeros(Float32, n, n)
+    for u in 1:(n - 1), v in (u + 1):n
+        data[u, v] = data[v, u] = 1 + mod(u + 2v, 5)
+    end
+    filtration = Rips{Int32}(data; threshold=4f0)
+    _, to_reduce, to_skip = PH.zeroth_intervals(filtration, 0, false, Mod{2}, false)
+    matrix = PH.CoboundaryMatrix{true}(Mod{2}, filtration, to_reduce, to_skip)
+    PH.compute_intervals!(matrix, 0, false, false)
+    for apparent in (nothing, PH._terminal_rips_pairs(filtration, false))
+        source = isnothing(apparent) ? filtration : apparent
+        expected = PH.next_matrix(matrix, false, apparent)
+        C = eltype(expected.columns_to_reduce)
+        nfaces = length(to_reduce) + length(to_skip)
+        @test !isempty(expected.columns_to_skip)
+        for keep in (Val(false), Val(true))
+            reduced, cleared = PH._threaded_rips_columns(C, matrix, source, nfaces, keep)
+            @test reduced == expected.columns_to_reduce
+            @test cleared == (keep === Val(true) ? expected.columns_to_skip : C[])
+            terminal = PH.next_matrix(matrix, false, apparent, keep)
+            @test terminal.columns_to_reduce == reduced
+            @test terminal.columns_to_skip == cleared
+        end
+    end
+end

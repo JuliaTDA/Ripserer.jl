@@ -272,8 +272,9 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
                 parallel_apparent=parallel && dim >= 2 && isnothing(matrix.apparent_pairs))
             push!(result, diagram)
             if dim < dim_max
+                terminal = dim + 1 == dim_max
                 matrix = next_matrix(
-                    matrix, verbose, dim + 1 == dim_max ? apparent : nothing
+                    matrix, verbose, terminal ? apparent : nothing, Val(!terminal)
                 )
             end
         end

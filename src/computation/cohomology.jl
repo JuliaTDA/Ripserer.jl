@@ -56,22 +56,64 @@ end
 _implicit_facet(::Nothing, _) = nothing
 _implicit_facet(matrix::CoboundaryMatrix, row) = _implicit_facet(matrix.apparent_pairs, row)
 
-function next_matrix(matrix::CoboundaryMatrix{I}, verbose, apparent=nothing) where {I}
+function _rips_column_range(::Type{C}, matrix, source, lo, hi, ::Val{Keep}) where {C,Keep}
+    n = length(matrix.columns_to_reduce)
+    faces = Iterators.flatten((
+        view(matrix.columns_to_reduce, min(lo, n + 1):min(hi, n)),
+        view(matrix.columns_to_skip, max(1, lo - n):max(0, hi - n)),
+    ))
+    to_reduce = C[]
+    to_skip = C[]
+    for simplex in columns_to_reduce(source, faces)
+        if haskey(matrix.reduced, simplex)
+            Keep && push!(to_skip, abs(simplex))
+        else
+            push!(to_reduce, abs(simplex))
+        end
+    end
+    return to_reduce, to_skip
+end
+
+function _threaded_rips_columns(::Type{C}, matrix, source, n, keep_cleared) where {C}
+    workers = min(8, 2Threads.nthreads())
+    parts = Vector{Tuple{Vector{C},Vector{C}}}(undef, workers)
+    Threads.@threads for i in 1:workers
+        lo = ((i - 1) * n) ÷ workers + 1
+        hi = (i * n) ÷ workers
+        parts[i] = _rips_column_range(C, matrix, source, lo, hi, keep_cleared)
+    end
+    # The order of faces is part of assembly, including across the split
+    # between the previous matrix's reduced and cleared columns.
+    return reduce(vcat, first.(parts)), reduce(vcat, last.(parts))
+end
+
+function next_matrix(
+        matrix::CoboundaryMatrix{I}, verbose, apparent=nothing,
+        keep_cleared::Val{Keep}=Val(true),
+    ) where {I,Keep}
     C = simplex_type(matrix.filtration, dim(matrix) + 1)
+    source = isnothing(apparent) ? matrix.filtration : apparent
+    n = length(matrix.columns_to_reduce) + length(matrix.columns_to_skip)
+    if !verbose && Threads.nthreads() > 1 && n >= 12_000 &&
+            matrix.filtration isa Rips{<:Any,<:Any,<:Matrix}
+        new_to_reduce, new_to_skip = _threaded_rips_columns(C, matrix, source, n, keep_cleared)
+        return CoboundaryMatrix{I}(
+            field_type(matrix), matrix.filtration, new_to_reduce, new_to_skip, apparent
+        )
+    end
     new_to_reduce = C[]
     new_to_skip = C[]
-    sizehint!(new_to_skip, length(matrix.reduced))
+    Keep && sizehint!(new_to_skip, length(matrix.reduced))
 
     if verbose
         progbar = ProgressUnknown("Assembling columns:")
     end
-    source = isnothing(apparent) ? matrix.filtration : apparent
     for simplex in columns_to_reduce(
         source,
         Iterators.flatten((matrix.columns_to_reduce, matrix.columns_to_skip)),
     )
         if haskey(matrix.reduced, simplex)
-            push!(new_to_skip, abs(simplex))
+            Keep && push!(new_to_skip, abs(simplex))
         else
             push!(new_to_reduce, abs(simplex))
         end
