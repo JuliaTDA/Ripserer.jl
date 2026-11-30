@@ -452,23 +452,30 @@ end
     return nothing
 end
 
-@inline function _image_interval(grid, first, last, axis, birth_grade::T, death_grade::T,
-                                 ::Val{D}) where {T,D}
-    offset = CartesianIndex(1, 1)
-    @inbounds root = 2 * grid[first] - offset
+@inline function _image_birth_cube(vertex, axis, grade::T, ::Val{D}) where {T,D}
+    root = 2 * vertex - CartesianIndex(1, 1)
     if D == 1
         root += _CUBICAL_AXES_2D[axis]
     end
-    bs = Cube{D,T,2}(root, birth_grade)
+    return Cube{D,T,2}(root, grade)
+end
+
+@inline function _image_death_cube(vertex, axis, grade::T, ::Val{D}) where {T,D}
+    root = 2 * vertex
+    if D == 0
+        root += _CUBICAL_AXES_2D[axis] - CartesianIndex(1, 1)
+    end
+    return Cube{D+1,T,2}(root, grade)
+end
+
+@inline function _image_interval(grid, first, last, axis, birth_grade::T, death_grade::T,
+                                 dimension) where {T}
+    @inbounds bs = _image_birth_cube(grid[first], axis, birth_grade, dimension)
     if iszero(last)
         return PersistenceInterval(Float64(birth_grade), Inf,
                                    (birth_simplex=bs, death_simplex=nothing))
     end
-    @inbounds root = 2 * grid[last]
-    if D == 0
-        root += _CUBICAL_AXES_2D[axis] - offset
-    end
-    ds = Cube{D+1,T,2}(root, death_grade)
+    @inbounds ds = _image_death_cube(grid[last], axis, death_grade, dimension)
     return PersistenceInterval(Float64(birth_grade), Float64(death_grade),
                                (birth_simplex=bs, death_simplex=ds))
 end
@@ -476,11 +483,60 @@ end
 @inline _image_birth_cell(pair) = Int32(pair.cells >>> 33)
 @inline _image_death_cell(pair) = Int32((pair.cells >>> 2) & UInt64(typemax(Int32)))
 
-@inline function _image_interval(data, grid, pair::_CubicalImagePair, dimension)
+@inline function _image_interval(data, grid, pair::_CubicalImagePair, dimension, ::Val{false})
     first, last = _image_birth_cell(pair), _image_death_cell(pair)
     axis = Int(pair.cells & 3) + 1
     @inbounds grade = data[first]
     return _image_interval(grid, first, last, axis, grade, pair.death_grade, dimension)
+end
+
+const _CUBICAL_IMAGE_METADATA_PACKING = isdefined(TDAPersistenceDiagrams, :_IntervalMetadata)
+if _CUBICAL_IMAGE_METADATA_PACKING
+    # Two zero-based vertex IDs, the width minus one, the edge axis, and a
+    # flag for finite deaths take 24 + 24 + 13 + 2 + 1 bits. Grades live in
+    # the interval itself, so metadata stays valid after the image is edited.
+    struct _CubicalImageMetadata{D,T} <: TDAPersistenceDiagrams._IntervalMetadata
+        cells::UInt64
+    end
+
+    @inline function _image_interval(data, grid, pair::_CubicalImagePair{T}, ::Val{D},
+                                     ::Val{true}) where {T,D}
+        first, last = _image_birth_cell(pair), _image_death_cell(pair)
+        finite = !iszero(last)
+        cells = UInt64(first - 1) | (UInt64(max(last - 1, 0)) << 24) |
+            (UInt64(size(data, 1) - 1) << 48) | ((pair.cells & 3) << 61) | (UInt64(finite) << 63)
+        @inbounds grade = data[first]
+        return PersistenceInterval(Float64(grade), finite ? Float64(pair.death_grade) : Inf,
+                                   _CubicalImageMetadata{D,T}(cells))
+    end
+
+    @inline function _packed_image_vertex(cells, id)
+        width = UInt32((cells >>> 48) & 0x1fff) + UInt32(1)
+        row, col = divrem(UInt32(id & 0xffffff), width)
+        return CartesianIndex(Int(col) + 1, Int(row) + 1)
+    end
+
+    @inline function _packed_image_birth(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
+        axis = Int((meta.cells >>> 61) & 3) + 1
+        return _image_birth_cube(_packed_image_vertex(meta.cells, meta.cells), axis,
+                                 T(birth(interval)), Val(D))
+    end
+
+    @inline function _packed_image_death(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
+        iszero(meta.cells >>> 63) && return nothing
+        axis = Int((meta.cells >>> 61) & 3) + 1
+        return _image_death_cube(_packed_image_vertex(meta.cells, meta.cells >>> 24), axis,
+                                 T(death(interval)), Val(D))
+    end
+
+    @inline function TDAPersistenceDiagrams._interval_metaproperty(meta::_CubicalImageMetadata,
+                                                                   interval, key)
+        key === :birth_simplex && return _packed_image_birth(meta, interval)
+        key === :death_simplex && return _packed_image_death(meta, interval)
+        key === :meta && return (birth_simplex=_packed_image_birth(meta, interval),
+                                death_simplex=_packed_image_death(meta, interval))
+        error("interval $interval has no $key")
+    end
 end
 
 @inline function _image_pair_duration(data, pair)
@@ -684,14 +740,12 @@ end
 @inline Base.getindex(durations::_CubicalImageDurations, i::Integer) =
     @inbounds _image_pair_duration(durations.data, durations.pairs[i])
 
-function _cubical_image_diagram(filtration, field, dimension::Val{D},
-                                 pairs::Vector{_CubicalImagePair{T}}) where {D,T}
-    data = filtration.data
+function _cubical_image_intervals(data, pairs, dimension, packed::Val)
     grid = CartesianIndices(data)
     intervals = Vector{PersistenceInterval}(undef, length(pairs))
     if length(pairs) <= 1
         @inbounds for i in eachindex(pairs)
-            intervals[i] = _image_interval(data, grid, pairs[i], dimension)
+            intervals[i] = _image_interval(data, grid, pairs[i], dimension, packed)
         end
     else
         # Accepted pairs have positive durations. Prefix ties are refined
@@ -701,15 +755,24 @@ function _cubical_image_diagram(filtration, field, dimension::Val{D},
             order = _ordered_cubical_float_words(eachindex(pairs), durations, Val(false),
                                                 Val(false), Val(true))
             @inbounds for i in eachindex(pairs)
-                intervals[i] = _image_interval(data, grid, pairs[order[i] % UInt32], dimension)
+                intervals[i] = _image_interval(data, grid, pairs[order[i] % UInt32], dimension, packed)
             end
         else
             durations = [_image_pair_duration(data, pair) for pair in pairs]
             @inbounds for (i, j) in enumerate(sortperm(durations))
-                intervals[i] = _image_interval(data, grid, pairs[j], dimension)
+                intervals[i] = _image_interval(data, grid, pairs[j], dimension, packed)
             end
         end
     end
+    return intervals
+end
+
+function _cubical_image_diagram(filtration, field, dimension::Val{D},
+                                pairs::Vector{<:_CubicalImagePair}) where {D}
+    data = filtration.data
+    packed = Val(_CUBICAL_IMAGE_METADATA_PACKING &&
+                 length(data) <= (1 << 24) && size(data, 1) <= (1 << 13))
+    intervals = _cubical_image_intervals(data, pairs, dimension, packed)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),
                               dim=D, field, filtration)
 end
