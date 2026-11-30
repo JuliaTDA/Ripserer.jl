@@ -490,13 +490,38 @@ end
     return _image_interval(grid, first, last, axis, grade, pair.death_grade, dimension)
 end
 
-const _CUBICAL_IMAGE_METADATA_PACKING = isdefined(TDAPersistenceDiagrams, :_IntervalMetadata)
-if _CUBICAL_IMAGE_METADATA_PACKING
+const _CUBICAL_METADATA_PACKING = isdefined(TDAPersistenceDiagrams, :_IntervalMetadata)
+if _CUBICAL_METADATA_PACKING
     # Two zero-based vertex IDs, the width minus one, the edge axis, and a
     # flag for finite deaths take 24 + 24 + 13 + 2 + 1 bits. Grades live in
     # the interval itself, so metadata stays valid after the image is edited.
     struct _CubicalImageMetadata{D,T} <: TDAPersistenceDiagrams._IntervalMetadata
         cells::UInt64
+    end
+
+    # Each coordinate in a doubled grid of at most 512 vertices per axis
+    # needs ten bits. A zero death location denotes an essential interval.
+    struct _CubicalVolumeMetadata{D,T} <: TDAPersistenceDiagrams._IntervalMetadata
+        cells::UInt64
+    end
+
+    @inline function _pack_cubical_volume_cell(cell::CartesianIndex{3})
+        x, y, z = Tuple(cell)
+        return UInt64(x) | (UInt64(y) << 10) | (UInt64(z) << 20)
+    end
+
+    @inline _pack_cubical_volume_cell(::Nothing) = UInt64(0)
+
+    @inline function _unpack_cubical_volume_cell(cell)
+        return CartesianIndex(Int(cell & 0x03ff), Int((cell >>> 10) & 0x03ff),
+                              Int((cell >>> 20) & 0x03ff))
+    end
+
+    @inline function _cubical_volume_interval(birth_cell, death_cell, b, d, ::Type{T},
+                                              ::Val{D}, ::Val{true}) where {D,T}
+        cells = _pack_cubical_volume_cell(birth_cell) | (_pack_cubical_volume_cell(death_cell) << 30)
+        return PersistenceInterval(Float64(b), isnothing(d) ? Inf : Float64(d),
+                                   _CubicalVolumeMetadata{D,T}(cells))
     end
 
     @inline function _image_interval(data, grid, pair::_CubicalImagePair{T}, ::Val{D},
@@ -516,25 +541,36 @@ if _CUBICAL_IMAGE_METADATA_PACKING
         return CartesianIndex(Int(col) + 1, Int(row) + 1)
     end
 
-    @inline function _packed_image_birth(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
+    @inline function _packed_cubical_birth(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
         axis = Int((meta.cells >>> 61) & 3) + 1
         return _image_birth_cube(_packed_image_vertex(meta.cells, meta.cells), axis,
                                  T(birth(interval)), Val(D))
     end
 
-    @inline function _packed_image_death(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
+    @inline function _packed_cubical_death(meta::_CubicalImageMetadata{D,T}, interval) where {D,T}
         iszero(meta.cells >>> 63) && return nothing
         axis = Int((meta.cells >>> 61) & 3) + 1
         return _image_death_cube(_packed_image_vertex(meta.cells, meta.cells >>> 24), axis,
                                  T(death(interval)), Val(D))
     end
 
-    @inline function TDAPersistenceDiagrams._interval_metaproperty(meta::_CubicalImageMetadata,
-                                                                   interval, key)
-        key === :birth_simplex && return _packed_image_birth(meta, interval)
-        key === :death_simplex && return _packed_image_death(meta, interval)
-        key === :meta && return (birth_simplex=_packed_image_birth(meta, interval),
-                                death_simplex=_packed_image_death(meta, interval))
+    @inline function _packed_cubical_birth(meta::_CubicalVolumeMetadata{D,T}, interval) where {D,T}
+        return Cube{D,T,3}(_unpack_cubical_volume_cell(meta.cells), birth(interval))
+    end
+
+    @inline function _packed_cubical_death(meta::_CubicalVolumeMetadata{D,T}, interval) where {D,T}
+        cell = meta.cells >>> 30
+        iszero(cell) && return nothing
+        return Cube{D+1,T,3}(_unpack_cubical_volume_cell(cell), death(interval))
+    end
+
+    @inline function TDAPersistenceDiagrams._interval_metaproperty(
+        meta::Union{_CubicalImageMetadata,_CubicalVolumeMetadata}, interval, key
+    )
+        key === :birth_simplex && return _packed_cubical_birth(meta, interval)
+        key === :death_simplex && return _packed_cubical_death(meta, interval)
+        key === :meta && return (birth_simplex=_packed_cubical_birth(meta, interval),
+                                death_simplex=_packed_cubical_death(meta, interval))
         error("interval $interval has no $key")
     end
 end
@@ -770,7 +806,7 @@ end
 function _cubical_image_diagram(filtration, field, dimension::Val{D},
                                 pairs::Vector{<:_CubicalImagePair}) where {D}
     data = filtration.data
-    packed = Val(_CUBICAL_IMAGE_METADATA_PACKING &&
+    packed = Val(_CUBICAL_METADATA_PACKING &&
                  length(data) <= (1 << 24) && size(data, 1) <= (1 << 13))
     intervals = _cubical_image_intervals(data, pairs, dimension, packed)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),

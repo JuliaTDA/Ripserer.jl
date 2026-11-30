@@ -915,27 +915,40 @@ function _cubical_persistence_order(pairs, levels)
     return sortperm(durations)
 end
 
-function _cubical_forest_diagram(f::Cubical{3,T}, field, dim, pairs::_CubicalForestPairs{D}, levels::Vector) where {T,D}
-    shape = size(f.data)
-    vertices = CartesianIndices(shape)
-    cells = CartesianIndices(2 .* shape .- 1)
-    top = CartesianIndices(shape .- 1)
-    order = _cubical_persistence_order(pairs.records, levels)
+@inline function _cubical_volume_interval(birth_cell, death_cell, b, d, ::Type{T},
+                                          ::Val{D}, ::Val{false}) where {D,T}
+    bs = Cube{D,T,3}(birth_cell, b)
+    ds = isnothing(death_cell) ? nothing : Cube{D+1,T,3}(death_cell, d)
+    return PersistenceInterval(Float64(b), isnothing(d) ? Inf : Float64(d),
+                               (birth_simplex=bs, death_simplex=ds))
+end
+
+@inline function _cubical_pack_volume_locations(::Type{T}, levels, shape) where {T}
+    return Val(_CUBICAL_METADATA_PACKING && T === eltype(levels) &&
+               T <: Union{Float32,Float64} && all(<=(1023), shape))
+end
+
+function _cubical_ranked_intervals(pairs, levels, shape, ::Type{T}, dim::Val{D}, packed::Val) where {T,D}
+    vertices = D == 0 ? CartesianIndices((shape .+ 1) .÷ 2) : nothing
+    top = D == 2 ? CartesianIndices((shape .- 1) .÷ 2) : nothing
+    cells = CartesianIndices(shape)
+    order = _cubical_persistence_order(pairs, levels)
     intervals = Vector{PersistenceInterval}(undef, length(order))
     @inbounds for i in eachindex(order)
-        b, d, birth_rank, death_rank = pairs.records[order[i]]
+        b, d, birth_rank, death_rank = pairs[order[i]]
         birth_cell = D == 0 ? 2 * vertices[b] - oneunit(CartesianIndex{3}) : cells[b]
-        birth_grade = levels[birth_rank]
-        bs = Cube{D,T,3}(birth_cell, birth_grade)
-        if iszero(d)
-            intervals[i] = PersistenceInterval(Float64(birth_grade), Inf, (birth_simplex=bs, death_simplex=nothing))
-        else
-            death_cell = D == 0 ? cells[d] : 2 * top[d]
-            death_grade = levels[death_rank]
-            ds = Cube{D+1,T,3}(death_cell, death_grade)
-            intervals[i] = PersistenceInterval(Float64(birth_grade), Float64(death_grade), (birth_simplex=bs, death_simplex=ds))
-        end
+        death_cell = iszero(d) ? nothing : (D == 2 ? 2 * top[d] : cells[d])
+        death_grade = iszero(d) ? nothing : levels[death_rank]
+        intervals[i] = _cubical_volume_interval(birth_cell, death_cell, levels[birth_rank],
+                                                death_grade, T, dim, packed)
     end
+    return intervals
+end
+
+function _cubical_forest_diagram(f::Cubical{3,T}, field, dim, pairs::_CubicalForestPairs{D}, levels::Vector) where {T,D}
+    shape = 2 .* size(f.data) .- 1
+    packed = _cubical_pack_volume_locations(T, levels, shape)
+    intervals = _cubical_ranked_intervals(pairs.records, levels, shape, T, Val(D), packed)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(f)), dim, field, filtration=f)
 end
 

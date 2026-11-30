@@ -769,22 +769,8 @@ end
 _cubical_materialize_middle(diagram::PersistenceDiagram, output, levels, shape) = diagram
 
 function _cubical_materialize_middle(result::_CubicalMiddlePairs, output, levels::Vector{T}, shape) where {T}
-    grid = CartesianIndices(shape)
-    pairs = result.pairs
-    order = _cubical_persistence_order(pairs, levels)
-    intervals = Vector{PersistenceInterval}(undef, length(pairs))
-    @inbounds for i in eachindex(order)
-        edge, death, b, d = pairs[order[i]]
-        grade = levels[b]
-        bs = Cube{1,T,3}(grid[Int(edge)], grade)
-        if iszero(death)
-            intervals[i] = PersistenceInterval(Float64(grade), Inf, (birth_simplex=bs, death_simplex=nothing))
-        else
-            death_grade = levels[d]
-            ds = Cube{2,T,3}(grid[Int(death)], death_grade)
-            intervals[i] = PersistenceInterval(Float64(grade), Float64(death_grade), (birth_simplex=bs, death_simplex=ds))
-        end
-    end
+    packed = _cubical_pack_volume_locations(T, levels, shape)
+    intervals = _cubical_ranked_intervals(result.pairs, levels, shape, T, Val(1), packed)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(output)), dim=1, field=Mod{2}, filtration=output)
 end
 

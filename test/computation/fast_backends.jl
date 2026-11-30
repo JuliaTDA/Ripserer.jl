@@ -316,7 +316,7 @@ end
         actual = ripserer(Cubical, data; threshold, alg=:cubical_union_find)
         @test isequal(map(signature, actual), map(signature, expected))
         interval, original = first(actual[1]), first(expected[1])
-        packed = PH._CUBICAL_IMAGE_METADATA_PACKING && data !== wide
+        packed = PH._CUBICAL_METADATA_PACKING && data !== wide
         @test (getfield(interval, :meta) isa NamedTuple) == !packed
         @test isequal(interval.meta, original.meta)
         @test propertynames(interval, true) == propertynames(original, true)
@@ -896,6 +896,27 @@ end
                 @test actual.filtration === output
             end
         end
+    end
+end
+
+@testset "Packed locations for ranked cubical volumes" begin
+    levels = Float32[-0.0, 0.5]
+    packed = PH._cubical_pack_volume_locations(Float32, levels, (1023, 1023, 1023))
+    @test PH._cubical_pack_volume_locations(Float32, levels, (1025, 1023, 1023)) === Val(false)
+    @test PH._cubical_pack_volume_locations(Float64, levels, (5, 5, 5)) === Val(false)
+    for d in 0:2, essential in (false, true)
+        dim = Val(d)
+        first_cell = CartesianIndex(ntuple(i -> i <= d ? 1022 : 1023, 3))
+        last_cell = essential ? nothing : CartesianIndex(ntuple(i -> i <= d + 1 ? 1022 : 1023, 3))
+        b, e = first(levels), essential ? nothing : last(levels)
+        actual = PH._cubical_volume_interval(first_cell, last_cell, b, e, Float32, dim, packed)
+        reference = PH._cubical_volume_interval(first_cell, last_cell, b, e, Float32, dim, Val(false))
+        @test (getfield(actual, :meta) isa NamedTuple) == !PH._CUBICAL_METADATA_PACKING
+        @test isequal((birth(actual), death(actual)), (birth(reference), death(reference)))
+        @test isequal(actual.meta, reference.meta)
+        @test isequal(birth(birth_simplex(actual)), b)
+        @test isequal(essential ? nothing : birth(death_simplex(actual)), e)
+        @test propertynames(actual, true) == propertynames(reference, true)
     end
 end
 
