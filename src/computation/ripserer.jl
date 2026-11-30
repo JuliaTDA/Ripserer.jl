@@ -261,11 +261,15 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
             !_reps(reps, dim_max) && !isempty(to_reduce)
             _terminal_rips_pairs(filtration, parallel)
         end
+        intermediate = if !parallel && !verbose && dim_max > 1 &&
+                filtration isa EdgeCollapsedRips
+            _rips_coboundary_index(apparent)
+        end
         if !isnothing(apparent) && dim_max == 1
             filter!(c -> !_implicit_pair(apparent, c), to_reduce)
         end
         matrix = CoboundaryMatrix{implicit}(
-            field, filtration, to_reduce, to_skip, dim_max == 1 ? apparent : nothing
+            field, filtration, to_reduce, to_skip, dim_max == 1 ? apparent : intermediate
         )
         for dim in 1:dim_max
             diagram = compute_intervals!(matrix, cutoff, verbose, _reps(reps, dim);
@@ -274,7 +278,7 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
             if dim < dim_max
                 terminal = dim + 1 == dim_max
                 matrix = next_matrix(
-                    matrix, verbose, terminal ? apparent : nothing, Val(!terminal)
+                    matrix, verbose, terminal ? apparent : intermediate, Val(!terminal)
                 )
             end
         end

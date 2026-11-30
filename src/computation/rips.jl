@@ -5,6 +5,19 @@ struct _RipsApparentPairs{F}
     neighbors::Matrix{UInt64}
 end
 
+# Intermediate dimensions need their paired columns for the next
+# assembly. Share the packed neighborhood without omitting those pairs.
+struct _RipsCoboundaryIndex{P<:_RipsApparentPairs}
+    pairs::P
+end
+
+_rips_coboundary_index(_) = nothing
+function _rips_coboundary_index(
+    pairs::_RipsApparentPairs{<:Rips{I}}
+) where {I<:Union{Int64,Int128}}
+    return _RipsCoboundaryIndex(pairs)
+end
+
 struct _SparseRipsApparentPairs{F}
     filtration::F
 end
@@ -32,7 +45,11 @@ function _terminal_rips_pairs(
     # graphs are cheaper to enumerate directly from their existing columns.
     64 <= n <= 16384 && isbitstype(T) && sizeof(T) <= 8 || return nothing
     adj = adjacency_matrix(rips)
-    if n <= 2048 && nnz(adj) >= n * (8cld(n, 64) + 1)
+    # The dense view also serves intermediate dimensions on small collapsed
+    # graphs. Preserve the existing selector for narrower simplex indices.
+    reusable = I <: Union{Int64,Int128} && rips isa EdgeCollapsedRips && n <= 1024
+    word_weight = reusable ? 4 : 8
+    if n <= 2048 && nnz(adj) >= n * (word_weight * cld(n, 64) + 1)
         grades = Matrix(adj)
         return _terminal_rips_pairs(Rips{I,T,typeof(grades)}(grades, threshold(rips)), false)
     end
@@ -80,6 +97,20 @@ function _indexed_coboundary(pairs::_RipsApparentPairs, _, column)
     vs = vertices(column)
     neighbors = _CommonNeighbors(pairs.neighbors, vs, 0)
     return (_indexed_cofacet(pairs.filtration, column, vs, w) for w in neighbors)
+end
+
+_indexed_coboundary(index::_RipsCoboundaryIndex, filtration, column) =
+    _indexed_coboundary(index.pairs, filtration, column)
+
+_implicit_facet(::_RipsCoboundaryIndex, _) = nothing
+
+function columns_to_reduce(index::_RipsCoboundaryIndex, faces)
+    pairs = index.pairs
+    return Iterators.flatten(imap(faces) do column
+        vs = vertices(column)
+        neighbors = _CommonNeighbors(pairs.neighbors, vs, Int(first(vs)))
+        (_indexed_cofacet(pairs.filtration, column, vs, w) for w in neighbors)
+    end)
 end
 
 @inline function _has_equal_cofacet_above(pairs::_RipsApparentPairs, vs, grade, lower)

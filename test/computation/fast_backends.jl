@@ -1448,3 +1448,41 @@ end
             map(d -> representative.(d), baseline[1:2])
     end
 end
+
+@testset "Packed cofacets preserve intermediate edge-collapsed reduction" begin
+    n = 128
+    data = zeros(Float32, n, n)
+    for u in 1:n
+        data[u, u] = -mod(u, 3)
+        for v in (u + 1):n
+            min(v - u, n + u - v) <= 6 || continue
+            data[u, v] = data[v, u] = 1 + mod(u + 2v, 4)
+        end
+    end
+    for I in (Int32, Int64, Int128)
+        reference = Rips{I}(sparse(data); threshold=4f0)
+        collapsed = EdgeCollapsedRips{I,Float32}(reference.adj, 4f0)
+        @test isnothing(PH._terminal_rips_pairs(reference, false))
+        pairs = PH._terminal_rips_pairs(collapsed, false)
+        if I === Int32
+            @test isnothing(pairs)
+        else
+            @test pairs isa PH._RipsApparentPairs
+            context = PH._rips_coboundary_index(pairs)
+            cells = PH.edges(reference)
+            signature(s) = (index(s), birth(s), sign(s))
+            @test signature.(collect(PH.columns_to_reduce(reference, cells))) ==
+                signature.(collect(PH.columns_to_reduce(context, cells)))
+        end
+        for options in ((; dim_max=3), (; dim_max=3, reps=0:2), (; dim_max=2, cutoff=-1))
+            ordinary = ripserer(reference; options...)
+            packed = ripserer(collapsed; options...)
+            @test _simplex_signature.(packed) == _simplex_signature.(ordinary)
+            @test all(diagram -> diagram.filtration === collapsed, packed)
+            if haskey(options, :reps)
+                @test map(diagram -> representative.(diagram), packed[1:3]) ==
+                    map(diagram -> representative.(diagram), ordinary[1:3])
+            end
+        end
+    end
+end
