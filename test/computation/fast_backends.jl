@@ -338,6 +338,41 @@ end
     end
 end
 
+@testset "Packed 2D cubical grades preserve ties and essential intervals" begin
+    rng = MersenneTwister(99648)
+    bytes = rand(rng, UInt8, 259, 257)
+    normalized = Float64.(bytes) ./ 255
+    normalized[1, 1] = -0.0
+    shifted = Float64.(bytes) .- 96
+    location(c) = isnothing(c) ? nothing : (index(c), birth(c))
+    signature(d) = [(birth(b), death(b), location(birth_simplex(b)), location(death_simplex(b)))
+                    for b in d]
+    for (data, threshold) in ((bytes, UInt8(165)), (normalized, 165 / 255), (shifted, 69.0))
+        eager = Cubical(data; threshold)
+        keys = PH._cubical_packed_keys(eager, length(data))
+        @test !isnothing(keys)
+        events = collect(Int32, 1:2:length(data))
+        key(i) = (iszero(data[i]) ? zero(eltype(data)) : data[i], i)
+        expected_events = sort(events; by=key)
+        @test PH._sort_cubical_lower_stars!(events, data, keys) == expected_events
+        for cutoff in (0.0, 2.5 / 255)
+            h0, h1 = PH._cubical_lower_stars(eager, cutoff)
+            expected = [PH._cubical_diagram(eager, PH.Mod{2}, 0, h0),
+                        PH._cubical_diagram(eager, PH.Mod{2}, 1, h1)]
+            actual = ripserer(Cubical, data; threshold, cutoff, alg=:cubical_union_find)
+            @test isequal(map(signature, actual), map(signature, expected))
+            if PH._CUBICAL_METADATA_PACKING
+                @test getfield(first(actual[1]), :meta) isa PH._CubicalImageMetadata{0,eltype(data)}
+            end
+        end
+    end
+
+    extremes = fill(0xff, 259, 257)
+    extremes[1, 1] = extremes[end, end] = 0x00
+    result = ripserer(Cubical, extremes; alg=:cubical_union_find)
+    @test Tuple.(result[1]) == [(0.0, 255.0), (0.0, Inf)]
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)

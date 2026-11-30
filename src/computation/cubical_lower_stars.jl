@@ -414,12 +414,30 @@ end
 _sort_cubical_float_events!(events, data, workspace=nothing) =
     _sort_cubical_float_indices!(events, data, Val(false), Val(false), Val(true), workspace)
 
+function _cubical_bucket_events!(events, data, keys)
+    positions = _cubical_positions(keys)
+    @inbounds for vertex in events
+        positions[Int(_cubical_grade_key(keys, data[vertex])) + 1] += 1
+    end
+    _cubical_bucket_starts!(positions, eachindex(positions))
+    sorted = similar(events)
+    @inbounds for vertex in events
+        grade = Int(_cubical_grade_key(keys, data[vertex])) + 1
+        sorted[positions[grade]] = vertex
+        positions[grade] += 1
+    end
+    return copyto!(events, sorted)
+end
+
 function _sort_cubical_lower_stars!(events, data, keys, workspace=nothing)
     if isnothing(keys)
         if eltype(data) <: Union{Float32,Float64} && length(events) >= 4096
             return _sort_cubical_float_events!(events, data, workspace)
         end
         sort!(events; lt=(a, b) -> _cubical_vertex_isless(data, a, b))
+    elseif length(events) >= 4096
+        # Prepared events are in vertex order, so the scatter preserves ties.
+        return _cubical_bucket_events!(events, data, keys)
     else
         codes = Vector{UInt32}(undef, length(events))
         @inbounds for i in eachindex(events)
@@ -494,6 +512,10 @@ end
 end
 
 const _CUBICAL_METADATA_PACKING = isdefined(TDAPersistenceDiagrams, :_IntervalMetadata)
+
+_cubical_can_pack_image_locations(data) =
+    _CUBICAL_METADATA_PACKING && length(data) <= (1 << 24) && size(data, 1) <= (1 << 13)
+
 if _CUBICAL_METADATA_PACKING
     # Two zero-based vertex IDs, the width minus one, the edge axis, and a
     # flag for finite deaths take 24 + 24 + 13 + 2 + 1 bits. Grades live in
@@ -749,10 +771,11 @@ function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtrati
         primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap, scratch)
         keys = _cubical_packed_keys(filtration, length(filtration.data))
         _sort_cubical_lower_stars!(events, filtration.data, keys, workspace)
-        # Keep the existing interval path for packed-grade images. Compact
-        # records target large floating images with many distinct grades.
-        records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
-            length(filtration.data) >= 65536 ? _CubicalImagePair{T} : PersistenceInterval
+        floating = T <: Union{Float32,Float64} && isnothing(keys)
+        packed = T <: Union{UInt8,Float32,Float64} && !isnothing(keys) &&
+            _cubical_can_pack_image_locations(filtration.data)
+        records = Compact && (floating || packed) && length(filtration.data) >= 65536 ?
+            _CubicalImagePair{T} : PersistenceInterval
         if cubemap === nothing
             h0, capacity = _cubical_lower_star_primal(filtration, cutoff, primal, masks,
                                                      events, records, Val(true))
@@ -806,11 +829,33 @@ function _cubical_image_intervals(data, pairs, dimension, packed::Val, workspace
     return intervals
 end
 
+@inline function _cubical_byte_duration_slot(data, pair)
+    # Positive finite lifetimes fit in 1:255. The final bin holds essential pairs.
+    iszero(_image_death_cell(pair)) && return 256
+    return Int(pair.death_grade) - Int(@inbounds data[_image_birth_cell(pair)])
+end
+
+function _cubical_image_intervals(data::Matrix{UInt8}, pairs::Vector{_CubicalImagePair{UInt8}},
+                                  dimension, packed::Val, workspace=nothing)
+    grid = CartesianIndices(data)
+    intervals = Vector{PersistenceInterval}(undef, length(pairs))
+    positions = zeros(Int32, 256)
+    @inbounds for pair in pairs
+        positions[_cubical_byte_duration_slot(data, pair)] += 1
+    end
+    _cubical_bucket_starts!(positions, eachindex(positions))
+    @inbounds for pair in pairs
+        slot = _cubical_byte_duration_slot(data, pair)
+        intervals[positions[slot]] = _image_interval(data, grid, pair, dimension, packed)
+        positions[slot] += 1
+    end
+    return intervals
+end
+
 function _cubical_image_diagram(filtration, field, dimension::Val{D},
                                 pairs::Vector{<:_CubicalImagePair}, workspace=nothing) where {D}
     data = filtration.data
-    packed = Val(_CUBICAL_METADATA_PACKING &&
-                 length(data) <= (1 << 24) && size(data, 1) <= (1 << 13))
+    packed = Val(_cubical_can_pack_image_locations(data))
     intervals = _cubical_image_intervals(data, pairs, dimension, packed, workspace)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),
                               dim=D, field, filtration)

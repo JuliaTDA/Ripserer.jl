@@ -229,9 +229,9 @@ function _cubical_columns_in_cell_order(
     return _cubical_bucket_columns!(columns, grades, links, sx, sy, sz, keys), links, offsets
 end
 
-function _cubical_bucket_starts!(positions)
+function _cubical_bucket_starts!(positions, order=length(positions):-1:1)
     first = 1
-    @inbounds for grade in length(positions):-1:1
+    @inbounds for grade in order
         count = positions[grade]
         positions[grade] = first
         first += count
