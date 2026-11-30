@@ -48,6 +48,10 @@ always positive. Using `Val(K)` allows the compiler to optimize away the loop.
 _binomial(::I, ::Val{0}) where {I} = one(I)
 _binomial(n, ::Val{1}) = n
 function _binomial(n::I, ::Val{K}) where {K,I}
+    # The last multiplication evaluates 4 * binomial(n, 4) before dividing.
+    if I === Int64 && K == 4 && n > 86_000
+        return _binomial(Int128(n), Val(4)) % Int64
+    end
     x = nn = I(n - K + 1)
     nn += one(I)
     for rr in I(2):I(K)
@@ -111,12 +115,12 @@ end
     return trunc(Int64, 1.5 + sqrt(1.25 + sqrt(24.0 * index + 1.0)))
 end
 
-@inline function _checked_simplex_root(index::Int64, order)
+@inline function _checked_simplex_root(index::Int64, order, ::Type{I}=Int64) where {I}
     vertex = _simplex_root_estimate(index, order)
-    while _binomial(vertex, order) > index
+    while _binomial(I(vertex), order) > index
         vertex -= 1
     end
-    while _binomial(vertex + 1, order) <= index
+    while _binomial(I(vertex + 1), order) <= index
         vertex += 1
     end
     return vertex
@@ -125,6 +129,16 @@ end
 @inline function _first_vertex(index::I, order::Union{Val{3},Val{4}}) where {I<:Union{Int64,Int128}}
     if 0 <= index <= _FAST_SIMPLEX_ROOT_LIMIT
         return I(_checked_simplex_root(Int64(index), order))
+    end
+    return _search_first_vertex(index, order)
+end
+
+@inline function _first_vertex(index::Int64, order::Val{4})
+    if 0 <= index <= _FAST_SIMPLEX_ROOT_LIMIT
+        return _checked_simplex_root(index, order)
+    elseif index >= 0
+        # The next candidate's rank can exceed typemax(Int64).
+        return _checked_simplex_root(index, order, Int128)
     end
     return _search_first_vertex(index, order)
 end

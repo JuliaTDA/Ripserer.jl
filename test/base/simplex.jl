@@ -55,6 +55,17 @@ TDARipserer.simplex_type(::Type{FakeFiltrationWithThreshold}, D) = Simplex{D,Int
         end
     end
 
+    @testset "Int64 tetrahedra with large indices" begin
+        for n in (69_632, 86_000, 86_001, 101_200, 121_977), offset in (-1, 0, 1)
+            rank = Int64(binomial(BigInt(n), 4) + offset + 1)
+            decoded = _vertices(rank, Val(4))
+            @test decoded == _vertices(BigInt(rank), Val(4))
+            @test index(decoded) === rank
+        end
+        rank = typemax(Int64)
+        @test index(_vertices(rank, Val(4))) === rank
+    end
+
     @testset "_vertices" begin
         for i in 1:3:10, N in 1:5
             @test index(_vertices(i, Val(N))) == i
