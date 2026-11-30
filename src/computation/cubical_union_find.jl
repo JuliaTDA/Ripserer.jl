@@ -991,9 +991,16 @@ function _cubical_3d_diagrams(f, cutoff, verbose, field, dim_max, keys=nothing, 
 end
 
 function _cubical_2d_diagrams(filtration, cutoff, field, dim_max, cubemap)
-    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap, Val(true))
-    result = [_cubical_image_diagram(filtration, field, Val(0), h0),
-              _cubical_image_diagram(filtration, field, Val(1), h1)]
+    data = filtration.data
+    # Each sort consumes its order before the next one reuses these buffers.
+    workspace = if length(data) >= (1 << 18) && eltype(data) <: Union{Float32,Float64}
+        (words=UInt64[], scratch=UInt64[])
+    else
+        nothing
+    end
+    h0, h1 = _cubical_lower_stars(filtration, cutoff, cubemap, Val(true), workspace)
+    result = [_cubical_image_diagram(filtration, field, Val(0), h0, workspace),
+              _cubical_image_diagram(filtration, field, Val(1), h1, workspace)]
     for d in 2:dim_max
         push!(result, _backend_diagram(filtration, field, d, PersistenceInterval[]))
     end

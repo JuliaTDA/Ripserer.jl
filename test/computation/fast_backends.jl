@@ -325,6 +325,19 @@ end
     end
 end
 
+@testset "Cubical order buffers handle changing lengths and ties" begin
+    rng = MersenneTwister(53923)
+    levels = [-2.5, -0.0, 0.0, 1.0, nextfloat(1.0), 100.0]
+    data = rand(rng, levels, 70_001)
+    workspace = (words=UInt64[], scratch=UInt64[])
+    key(i) = (iszero(data[i]) ? 0.0 : data[i], i)
+    for n in (70_001, 6_000, 66_000, 70_001)
+        events = collect(Int32, 1:n)
+        expected = sort(events; by=key)
+        @test PH._sort_cubical_lower_stars!(events, data, nothing, workspace) == expected
+    end
+end
+
 @testset "Packed floating-point cubical event order" begin
     rng = MersenneTwister(65301)
     signed = randn(rng, 6000)

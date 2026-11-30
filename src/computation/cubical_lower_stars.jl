@@ -318,7 +318,7 @@ end
 
 # IDs arrive in ascending order. A stable sort of the upper words
 # preserves that order within a grade prefix without sorting the IDs.
-function _order_cubical_image_prefixes(words)
+function _order_cubical_image_prefixes(words, workspace=nothing)
     bins = 2048
     mask = UInt64(bins - 1)
     hist = zeros(Int32, bins, 3)
@@ -327,7 +327,7 @@ function _order_cubical_image_prefixes(words)
         hist[Int((word >>> 43) & mask) + 1, 2] += 1
         hist[Int((word >>> 54) & mask) + 1, 3] += 1
     end
-    scratch = similar(words)
+    scratch = isnothing(workspace) ? similar(words) : resize!(workspace.scratch, length(words))
     @inbounds for pass in 1:3
         offset = Int32(1)
         for bin in 1:bins
@@ -349,9 +349,10 @@ end
 
 function _ordered_cubical_float_words(
     ids, grades,
-    ::Val{ReverseGrade}, ::Val{ReverseID}, ::Val{PrefixOnly}=Val(false)
+    ::Val{ReverseGrade}, ::Val{ReverseID}, ::Val{PrefixOnly}=Val(false), workspace=nothing,
 ) where {ReverseGrade,ReverseID,PrefixOnly}
-    words = Vector{UInt64}(undef, length(ids))
+    words = isnothing(workspace) ? Vector{UInt64}(undef, length(ids)) :
+        resize!(workspace.words, length(ids))
     @inbounds for i in eachindex(ids)
         word = _cubical_float_word(grades[ids[i]])
         words[i] = ReverseGrade ? ~word : word
@@ -365,7 +366,8 @@ function _ordered_cubical_float_words(
         key = ReverseID ? ~key : key
         words[i] = (((words[i] - low) >>> shift) << 32) | UInt64(key)
     end
-    words = PrefixOnly && length(words) >= 65536 ? _order_cubical_image_prefixes(words) : sort!(words)
+    words = PrefixOnly && length(words) >= 65536 ?
+        _order_cubical_image_prefixes(words, workspace) : sort!(words)
     return _refine_cubical_float_words!(words, grades, shift, Val(ReverseGrade), Val(ReverseID))
 end
 
@@ -398,9 +400,10 @@ function _refine_cubical_float_words!(
 end
 
 function _sort_cubical_float_indices!(
-    ids, grades, reverse_grade, ::Val{ReverseID}, prefix_order=Val(false)
+    ids, grades, reverse_grade, ::Val{ReverseID}, prefix_order=Val(false), workspace=nothing,
 ) where {ReverseID}
-    words = _ordered_cubical_float_words(ids, grades, reverse_grade, Val(ReverseID), prefix_order)
+    words = _ordered_cubical_float_words(ids, grades, reverse_grade, Val(ReverseID),
+                                        prefix_order, workspace)
     @inbounds for i in eachindex(ids)
         key = words[i] % UInt32
         ids[i] = ReverseID ? ~key : key
@@ -408,13 +411,13 @@ function _sort_cubical_float_indices!(
     return ids
 end
 
-_sort_cubical_float_events!(events, data) =
-    _sort_cubical_float_indices!(events, data, Val(false), Val(false), Val(true))
+_sort_cubical_float_events!(events, data, workspace=nothing) =
+    _sort_cubical_float_indices!(events, data, Val(false), Val(false), Val(true), workspace)
 
-function _sort_cubical_lower_stars!(events, data, keys)
+function _sort_cubical_lower_stars!(events, data, keys, workspace=nothing)
     if isnothing(keys)
         if eltype(data) <: Union{Float32,Float64} && length(events) >= 4096
-            return _sort_cubical_float_events!(events, data)
+            return _sort_cubical_float_events!(events, data, workspace)
         end
         sort!(events; lt=(a, b) -> _cubical_vertex_isless(data, a, b))
     else
@@ -740,12 +743,12 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual, masks, events,
 end
 
 function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtration.cubemap,
-                              ::Val{Compact}=Val(false)) where {T,Compact}
+                              ::Val{Compact}=Val(false), workspace=nothing) where {T,Compact}
     scratch = _take_cubical_image_scratch(filtration.data, cubemap)
     try
         primal, dual, masks, events = _prepare_cubical_lower_stars(filtration, cubemap, scratch)
         keys = _cubical_packed_keys(filtration, length(filtration.data))
-        _sort_cubical_lower_stars!(events, filtration.data, keys)
+        _sort_cubical_lower_stars!(events, filtration.data, keys, workspace)
         # Keep the existing interval path for packed-grade images. Compact
         # records target large floating images with many distinct grades.
         records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
@@ -764,7 +767,7 @@ function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtrati
     end
 end
 
-function _cubical_image_diagram(filtration, field, ::Val{D}, intervals) where {D}
+function _cubical_image_diagram(filtration, field, ::Val{D}, intervals, workspace=nothing) where {D}
     return _cubical_diagram(filtration, field, D, intervals)
 end
 
@@ -776,7 +779,7 @@ end
 @inline Base.getindex(durations::_CubicalImageDurations, i::Integer) =
     @inbounds _image_pair_duration(durations.data, durations.pairs[i])
 
-function _cubical_image_intervals(data, pairs, dimension, packed::Val)
+function _cubical_image_intervals(data, pairs, dimension, packed::Val, workspace=nothing)
     grid = CartesianIndices(data)
     intervals = Vector{PersistenceInterval}(undef, length(pairs))
     if length(pairs) <= 1
@@ -789,7 +792,7 @@ function _cubical_image_intervals(data, pairs, dimension, packed::Val)
         if length(pairs) >= 65536
             durations = _CubicalImageDurations(data, pairs)
             order = _ordered_cubical_float_words(eachindex(pairs), durations, Val(false),
-                                                Val(false), Val(true))
+                                                Val(false), Val(true), workspace)
             @inbounds for i in eachindex(pairs)
                 intervals[i] = _image_interval(data, grid, pairs[order[i] % UInt32], dimension, packed)
             end
@@ -804,11 +807,11 @@ function _cubical_image_intervals(data, pairs, dimension, packed::Val)
 end
 
 function _cubical_image_diagram(filtration, field, dimension::Val{D},
-                                pairs::Vector{<:_CubicalImagePair}) where {D}
+                                pairs::Vector{<:_CubicalImagePair}, workspace=nothing) where {D}
     data = filtration.data
     packed = Val(_CUBICAL_METADATA_PACKING &&
                  length(data) <= (1 << 24) && size(data, 1) <= (1 << 13))
-    intervals = _cubical_image_intervals(data, pairs, dimension, packed)
+    intervals = _cubical_image_intervals(data, pairs, dimension, packed, workspace)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(filtration)),
                               dim=D, field, filtration)
 end
