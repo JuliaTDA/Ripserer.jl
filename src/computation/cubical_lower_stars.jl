@@ -444,19 +444,34 @@ end
     return death_grade - birth_grade
 end
 
+function _cubical_image_primal_capacity(parent, data, limit)
+    roots = 0
+    @inbounds @simd for vertex in eachindex(parent)
+        roots += (parent[vertex] == vertex) & (data[vertex] <= limit)
+    end
+    return roots
+end
+
 function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, events,
-                                    ::Type{R}=PersistenceInterval) where {T,R}
+                                    ::Type{R}=PersistenceInterval,
+                                    ::Val{PruneDual}=Val(false)) where {T,R,PruneDual}
     data = f.data
     width = size(data, 1)
     grid = CartesianIndices(data)
     offsets = (-1, -width, 1, width)
     limit = threshold(f)
     intervals = R[]
+    reserve = PruneDual && R <: _CubicalImagePair && iszero(cutoff)
+    if reserve
+        sizehint!(intervals, _cubical_image_primal_capacity(parent, data, limit))
+    end
+    dual_capacity = 0
     @inbounds for vertex in events
         flags = masks[vertex] & 0x0f
         iszero(flags) && continue
         root = _cubical_root!(parent, vertex)
         grade = data[vertex]
+        remaining = count_ones(flags)
         while !iszero(flags)
             axis = trailing_zeros(flags) + 1
             flags &= flags - UInt8(1)
@@ -464,9 +479,18 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
             root == other && continue
             old, young = _older_vertex(data, root, other) ? (root, other) : (other, root)
             parent[young] = root = old
+            remaining -= 1
             if Float64(grade) - Float64(data[young]) > cutoff
                 _record_image_pair!(intervals, grid, young, vertex, axis, data[young], grade, Val(0))
             end
+        end
+        if PruneDual
+            # The primal and dual sweeps share the c-1 unions of a lower
+            # link with c components. Store the remaining budget in the
+            # low bits, whose population count the reverse sweep reads.
+            masks[vertex] = iszero(remaining) ? 0x00 :
+                (masks[vertex] & 0xf0) | ((UInt8(1) << remaining) - 0x01)
+            dual_capacity += remaining
         end
     end
     @inbounds for vertex in eachindex(parent)
@@ -474,11 +498,11 @@ function _cubical_lower_star_primal(f::Cubical{2,T}, cutoff, parent, masks, even
         parent[vertex] == vertex && grade <= limit && Inf - Float64(grade) > cutoff || continue
         _record_image_pair!(intervals, grid, vertex, 0, 1, grade, grade, Val(0))
     end
-    return intervals
+    return PruneDual ? (intervals, reserve ? dual_capacity : 0) : intervals
 end
 
 function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGrid, masks, events,
-                                  ::Type{R}=PersistenceInterval) where {T,R}
+                                  ::Type{R}=PersistenceInterval, capacity::Int=0) where {T,R}
     data = f.data
     width = Int32(size(data, 1))
     grid = CartesianIndices(data)
@@ -486,6 +510,7 @@ function _cubical_lower_star_dual(f::Cubical{2,T}, cutoff, dual::_CubicalDualGri
     exterior = Int32(length(parent))
     limit = threshold(f)
     intervals = R[]
+    capacity > 0 && sizehint!(intervals, capacity)
     @inbounds for vertex in Iterators.reverse(events)
         flags = masks[vertex] >>> 4
         iszero(flags) && continue
@@ -537,8 +562,14 @@ function _cubical_lower_stars(filtration::Cubical{2,T}, cutoff, cubemap=filtrati
         # records target large floating images with many distinct grades.
         records = Compact && T <: Union{Float32,Float64} && isnothing(keys) &&
             length(filtration.data) >= 65536 ? _CubicalImagePair{T} : PersistenceInterval
-        h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
-        h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
+        if cubemap === nothing
+            h0, capacity = _cubical_lower_star_primal(filtration, cutoff, primal, masks,
+                                                     events, records, Val(true))
+            h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records, capacity)
+        else
+            h1 = _cubical_lower_star_dual(filtration, cutoff, dual, masks, events, records)
+            h0 = _cubical_lower_star_primal(filtration, cutoff, primal, masks, events, records)
+        end
         return h0, h1
     finally
         scratch === nothing || _release_cubical_image_scratch(scratch)
