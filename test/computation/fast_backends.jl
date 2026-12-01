@@ -435,6 +435,28 @@ end
     end
 end
 
+@testset "Native byte volumes preserve ordered cubical intervals" begin
+    rng = MersenneTwister(210435)
+    for shape in ((17, 19, 23), (13, 1, 17))
+        data = rand(rng, UInt8, shape...)
+        for threshold in (UInt8(0), UInt8(134), typemax(UInt8)), cutoff in (0.0, 0.5, 12.0)
+            filtration = Cubical(data; threshold)
+            options = (; alg=:cubical_union_find, dim_max=2, cutoff)
+            reference = PH._cubical_3d_diagrams(filtration, cutoff, false, Mod{2}, 2)
+            actual = ripserer(filtration; options...)
+            @test map(_simplex_signature, actual) == map(_simplex_signature, reference)
+            @test all(diagram -> diagram.filtration === filtration, actual)
+            @test all(diagram -> diagram.threshold === Float64(threshold), actual)
+            @test all(d -> all(bar -> birth_simplex(bar) isa Cube{d - 1,UInt8,3}, actual[d]), 1:3)
+        end
+    end
+    data = rand(rng, UInt8, 21, 19, 23)
+    options = (; alg=:cubical_union_find, dim_max=2, cutoff=1.5)
+    actual = ripserer(Cubical, data; threshold=UInt8(170), options...)
+    constructed = ripserer(Cubical(data; threshold=UInt8(170)); options...)
+    @test map(_simplex_signature, actual) == map(_simplex_signature, constructed)
+end
+
 @testset "Cubical pivot tree and projected apparent pairs" begin
     rng = MersenneTwister(3248)
     for shape in ((1, 5, 6), (4, 7, 5), (21, 20, 20)), data in (

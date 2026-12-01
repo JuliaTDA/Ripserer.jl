@@ -1031,7 +1031,7 @@ end
 
 @inline function _cubical_pack_volume_locations(::Type{T}, levels, shape) where {T}
     return Val(_CUBICAL_METADATA_PACKING && T === eltype(levels) &&
-               T <: Union{Float32,Float64} && all(<=(1023), shape))
+               T <: Union{UInt8,Float32,Float64} && all(<=(1023), shape))
 end
 
 function _cubical_ranked_intervals(pairs, levels, shape, ::Type{T}, dim::Val{D}, packed::Val,
@@ -1122,6 +1122,14 @@ function _ripserer(
         length(filtration.data) <= typemax(Int32) - size(filtration.data, 1) - 2
         return _cubical_2d_diagrams(filtration, cutoff, field, dim_max, filtration.cubemap)
     elseif N == 3 && dim_max >= 1 && implicit
+        if filtration isa Cubical{3,UInt8}
+            keys = _cubical_packed_keys(filtration)
+            levels = keys === nothing ? nothing : _CubicalByteLevels(zero(UInt8))
+            # Compile only the reduction for the key width selected by this volume.
+            return Base.inferencebarrier(_cubical_3d_diagrams)(
+                filtration, cutoff, verbose, field, dim_max, keys, levels
+            )::Vector{PersistenceDiagram}
+        end
         return _cubical_3d_diagrams(filtration, cutoff, verbose, field, dim_max)
     elseif N == 3 && dim_max >= 1
         result = _ripserer(Val(:cohomology), filtration, cutoff, verbose, field, 1, reps, implicit)
