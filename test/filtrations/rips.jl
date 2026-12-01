@@ -122,6 +122,31 @@ end
     @test nv(@suppress Rips(pts)) == 4
 end
 
+@testset "Tiled Euclidean distances" begin
+    rng = MersenneTwister(194701)
+    for T in (Float32, Float64)
+        points = [SVector{4,T}(randn(rng, T, 4)) for _ in 1:1031]
+        for metric in (Euclidean(), Euclidean(1e-12))
+            expected = distances(points, metric)
+            filtration = Rips{Int32}(points; metric, threshold=0.1)
+            @test isequal(adjacency_matrix(filtration), expected)
+            @test threshold(filtration) === T(0.1)
+        end
+
+        points[1] = SVector{4,T}(1, 0, 0, 0)
+        points[2] = SVector{4,T}(1, eps(T), 0, 0)
+        filtration = Rips(points)
+        expected = distances(points)
+        @test isequal(adjacency_matrix(filtration), expected)
+        @test filtration.adj[1, 2] === eps(T)
+        @test threshold(filtration) === TDARipserer.radius(expected)
+        @test_throws ArgumentError("zero edges in input matrix") Rips(points; metric=Euclidean())
+
+        points[2] = SVector{4,T}(Inf, 0, 0, 0)
+        @test_throws ArgumentError("input matrix not symmetric") Rips(points)
+    end
+end
+
 @testset "Errors" begin
     @testset "Non-square matrices throw an error" begin
         @test_throws DimensionMismatch Rips(zeros(3, 2))

@@ -399,13 +399,88 @@ end
 function _owned_euclidean_rips(
     ::Type{I}, X::Matrix{T}, metric::Euclidean; threshold, sparse, verbose=false
 ) where {I,T}
-    dists = pairwise(metric, X; dims=2)
     if sparse || (T !== Float32 && T !== Float64)
-        return Rips{I}(dists; threshold, sparse, verbose)
+        return Rips{I}(pairwise(metric, X; dims=2); threshold, sparse, verbose)
     end
-    # The Euclidean pairwise method allocates its dense output.
-    level = _checked_rips_threshold(dists, threshold)
+    d, n = size(X)
+    if n >= 1024 && 1 <= d <= 16
+        dists, positive = _triangular_euclidean_distances(X, metric.thresh)
+        # Symmetry and the diagonal are set by construction. If an edge was
+        # invalid, use the usual validator to report the first invalid pair.
+        positive || _check_distance_matrix(dists)
+        level = isnothing(threshold) ? radius(dists) : T(threshold)
+    else
+        dists = pairwise(metric, X; dims=2)
+        level = _checked_rips_threshold(dists, threshold)
+    end
     return Rips{I,eltype(dists),typeof(dists)}(dists, level)
+end
+
+function _triangular_euclidean_distances(X::Matrix{T}, tolerance) where {T}
+    n = size(X, 2)
+    dists = Matrix{T}(undef, n, n)
+    # Distances starts with X'X, which mirrors the upper triangle returned
+    # by SYRK. Mirror the final distances once instead of mirroring the dots.
+    BLAS.syrk!('U', 'T', one(T), X, zero(T), dists)
+    norms = sum(abs2, X; dims=1)
+    tile = 32
+    scratch = Vector{T}(undef, tile)
+    positive = true
+    @inbounds for col in 1:tile:n
+        last_col = min(n, col + tile - 1)
+        for row in 1:tile:col
+            last_row = min(n, row + tile - 1)
+            for j in col:last_col
+                count = min(last_row, j - 1) - row + 1
+                norm = norms[j]
+                recalculate = false
+                @simd for k in 1:count
+                    i = row + k - 1
+                    self = norms[i] + norm
+                    squared = max(self - 2 * dists[i, j], zero(T))
+                    # The clamp guarantees the square root's real domain.
+                    scratch[k] = Core.Intrinsics.sqrt_llvm(squared)
+                    recalculate |= squared < tolerance * self
+                end
+                if recalculate
+                    _recalculate_close_distances!(scratch, X, dists, norms, row, j, count, tolerance)
+                end
+                @simd for k in 1:count
+                    grade = scratch[k]
+                    dists[row + k - 1, j] = grade
+                    positive &= grade > 0
+                end
+            end
+            for i in row:last_row
+                @simd for j in max(col, i + 1):last_col
+                    dists[j, i] = dists[i, j]
+                end
+            end
+        end
+        for j in col:last_col
+            dists[j, j] = zero(T)
+        end
+    end
+    return dists, positive
+end
+
+@noinline function _recalculate_close_distances!(scratch, X, dots, norms, row, j, count, tolerance)
+    # Use the same direct calculation as Distances when subtracting the
+    # Gram terms would lose too much precision.
+    norm = @inbounds norms[j]
+    @inbounds for k in 1:count
+        i = row + k - 1
+        self = norms[i] + norm
+        squared = max(self - 2 * dots[i, j], zero(eltype(X)))
+        if squared < tolerance * self
+            squared = zero(squared)
+            for h in axes(X, 1)
+                squared += abs2(X[h, j] - X[h, i])
+            end
+            scratch[k] = sqrt(squared)
+        end
+    end
+    return nothing
 end
 
 function _sparse_radius_sample(tree, X, radius)
