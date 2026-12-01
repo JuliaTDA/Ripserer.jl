@@ -62,6 +62,26 @@ endpoints(diagrams) = [sort!([(birth(i), death(i)) for i in d]) for d in diagram
     @test_throws ArgumentError ripserer(TDARipserer.distances(square); alg=:reduced_rips)
 end
 
+@testset "Pointwise Euclidean H₀ forest" begin
+    rng = MersenneTwister(411718)
+    tied = shuffle(rng, [(Float64(x), Float64(y), 0.0, 0.0) for x in 0:5 for y in 0:5])
+    tiny = [(0.0, 0.0, 0.0, 0.0), (1e-200, 0.0, 0.0, 0.0), (0.0, 2e-200, 0.0, 0.0)]
+    cases = ([(Float64(i),) for i in 0:8], [(x,y,z) for x in 0:2 for y in 0:2 for z in 0:2],
+             tied, tiny, [Tuple(rand(rng, 16)) for _ in 1:30])
+    locations(diagram) = [(birth(bar), death(bar), index(birth_simplex(bar)),
+        isnothing(death_simplex(bar)) ? 0 : index(death_simplex(bar))) for bar in diagram]
+
+    for points in cases, limit in (nothing, 0.0, prevfloat(1.0), 1.0, Inf), cutoff in (0, 0.1)
+        actual = only(ripserer(Rips{Int32}, points; alg=:reduced_rips, dim_max=0,
+            threshold=limit, cutoff))
+        weights = TDARipserer.distance_matrix(actual.filtration)
+        expected = only(ripserer(Rips{Int32}, Matrix(weights); dim_max=0, threshold=limit, cutoff))
+        @test isequal(locations(actual), locations(expected))
+        @test threshold(actual) === threshold(expected)
+    end
+    @test_throws ArgumentError ripserer([ntuple(_ -> 0.0, 17)]; alg=:reduced_rips, dim_max=0)
+end
+
 @testset "Direct radius graph" begin
     for T in (Float32, Float64)
         points = NTuple{3,T}[(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (4, 0, 0)]

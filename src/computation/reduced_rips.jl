@@ -44,6 +44,67 @@ function _edge_simplex(::Type{I}, edge::_ReducedEdge) where {I}
     return Simplex{1}(I.(_edge_endpoints(edge)), edge[1])
 end
 
+@inline function _euclidean_row_distance(coords::NTuple{D}, p, v, ::Val{Normal}) where {D,Normal}
+    q = SVector(ntuple(k -> @inbounds(coords[k][v]), Val(D)))
+    Normal || return _point_distance(p, q)
+    return Core.Intrinsics.sqrt_llvm(sum(abs2, p - q))
+end
+
+function _euclidean_h0_forest(::Type{I}, points, level) where {I}
+    # In this range, distinct binary64 coordinates differ by at least 2^-502.
+    # Only smaller coordinates can need the underflow-safe point distance.
+    normal = all(p -> all(x -> iszero(x) || abs(x) >= 0x1p-450, p), points)
+    return _euclidean_h0_forest(I, points, level, Val(normal))
+end
+
+function _euclidean_h0_forest(::Type{I}, points::Vector{SVector{D,Float64}}, level, normal) where {I,D}
+    n = length(points)
+    compute_radius = isnothing(level)
+    coords = ntuple(k -> [p[k] for p in points], Val(D))
+    forest = Vector{Simplex{1,Float64,I}}(undef, n - 1)
+    infinity = reinterpret(UInt64, Inf)
+    grades = fill(infinity, n)
+    parents = zeros(Int, n)
+    radius = infinity
+    u = n
+    @inbounds for step in 1:(compute_radius ? n : n - 1)
+        parents[u] = -1
+        p = points[u]
+        nearest, farthest = infinity, zero(UInt64)
+        @simd for v in 1:n
+            # Nonnegative float bits preserve the order of the rounded distances.
+            weight = reinterpret(UInt64, _euclidean_row_distance(coords, p, v, normal))
+            compute_radius && (farthest = max(farthest, weight))
+            previous, parent = grades[v], parents[v]
+            # At equal grades a larger parent gives the larger simplex index.
+            update = (parent >= 0) & ((weight < previous) | ((weight == previous) & (u > parent)))
+            grade = ifelse(update, weight, previous)
+            grades[v] = grade
+            parents[v] = ifelse(update, u, parent)
+            nearest = min(nearest, ifelse(parent < 0, infinity, grade))
+        end
+        compute_radius && (radius = min(radius, farthest))
+        step == n && break
+
+        next_vertex = high = low = 0
+        for v in 1:n
+            parent = parents[v]
+            if parent > 0 && grades[v] == nearest
+                a, b = minmax(v, parent)
+                if (b, a) > (high, low)
+                    low, high, next_vertex = a, b, v
+                end
+            end
+        end
+        forest[step] = Simplex{1}(I.((high, low)), reinterpret(Float64, nearest))
+        u = next_vertex
+    end
+    limit = compute_radius ? reinterpret(Float64, radius) : level
+    # The canonical tree restricted to the threshold is the canonical forest.
+    filter!(edge -> birth(edge) <= limit, forest)
+    return sort!(forest), limit
+end
+
 function _find_lune!(lune, tree, points, edge::_ReducedEdge)
     u, v = _edge_endpoints(edge)
     empty!(lune)
@@ -278,7 +339,11 @@ function _reduced_rips(::Type{Rips{I}}, points::AbstractVector;
     cutoff >= 0 || throw(ArgumentError("reduced Rips requires a nonnegative cutoff"))
     metric isa Euclidean || throw(ArgumentError("reduced Rips requires Euclidean distances"))
     D = isempty(points) ? 2 : length(first(points))
-    D in (2, 3) || throw(ArgumentError("reduced Rips requires 2D or 3D points"))
+    if dim_max == 0
+        1 <= D <= 16 || throw(ArgumentError("reduced Rips H₀ requires 1 to 16 coordinates"))
+    else
+        D in (2, 3) || throw(ArgumentError("reduced Rips requires 2D or 3D points"))
+    end
     if !isnothing(threshold)
         threshold >= 0 || throw(ArgumentError("reduced Rips requires a nonnegative threshold"))
         threshold = Float64(threshold)
@@ -292,25 +357,28 @@ function _reduced_rips(::Type{I}, points::Vector{SVector{D,Float64}}, threshold,
     n = length(points)
     I <: Signed && n <= typemax(I) || throw(ArgumentError("invalid Rips simplex index type"))
     weights = _EuclideanPointDistances(points)
-    # Clamp searches to a finite upper bound, retaining the requested diagram threshold.
-    if n > 1
+    if n >= 2
+        largest_dim = min(dim_max + 1, n - 1)
+        index_overflow_check(Simplex{largest_dim,Float64,I}, Mod{2}, n,
+            "reduced Rips simplex indices overflow. Try using a bigger index type.")
+    end
+    if n <= 1
+        edges, limit = Simplex{1,Float64,I}[], 0.0
+    elseif dim_max == 0 && (isnothing(threshold) || isinf(threshold) || !(D in (2, 3)))
+        @prog_println verbose "Finding Euclidean minimum spanning forest..."
+        edges, limit = _euclidean_h0_forest(I, points, threshold)
+    else
+        # Clamp searches to a finite upper bound, retaining the requested diagram threshold.
         lower = reduce((a, b) -> min.(a, b), points)
         upper = reduce((a, b) -> max.(a, b), points)
         diameter_bound = nextfloat(_point_distance(lower, upper))
         tree = KDTree(points)
         @prog_println verbose "Finding relative neighborhood graph..."
         rng_edges, limit = _rng_edges(tree, points, isnothing(threshold) ? nothing : min(threshold, diameter_bound))
-    else
-        rng_edges, limit = _ReducedEdge[], 0.0
+        edges = [_edge_simplex(I, edge) for edge in rng_edges]
     end
     thresh = isnothing(threshold) ? limit : threshold
     filtration = Rips{I,Float64,typeof(weights)}(weights, thresh)
-    if n >= 2
-        largest_dim = min(dim_max + 1, n - 1)
-        index_overflow_check(simplex_type(filtration, largest_dim), Mod{2}, n,
-            "reduced Rips simplex indices overflow. Try using a bigger index type.")
-    end
-    edges = [_edge_simplex(I, edge) for edge in rng_edges]
     h0, cycles, _ = zeroth_intervals(filtration, cutoff, verbose, Mod{2}, false, edges)
     dim_max == 0 && return [h0]
     intervals = if isempty(cycles)

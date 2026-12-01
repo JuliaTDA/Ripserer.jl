@@ -16,12 +16,20 @@ h0, h1 = ripserer(points; alg=:reduced_rips, threshold=1.0)
 ```
 
 The second call returns the square's loop with an infinite endpoint because the
-diagonals lie above the threshold. The backend uses Float64 pointwise distances,
-a KD-tree, and the relative neighborhood graph to bound the number of remaining
-pairs. The default threshold is the usual Rips radius computed with those
-pointwise distances. Finding the relative neighborhood graph at that default
-scale can still require a quadratic pair scan. The backend returns birth and
-death simplices and supports `dim_max=0` or `1`, modulus 2, and `reps=false`.
+diagonals lie above the threshold. For H₁ in two or three dimensions, the backend
+uses a KD-tree and the relative neighborhood graph to bound the number of remaining
+pairs. H₀ alone supports points with 1 to 16 coordinates:
+
+```julia
+points4 = [(0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 1.0)]
+h0, = ripserer(points4; alg=:reduced_rips, dim_max=0)
+```
+
+The H₀ path scans distances on demand with Prim's algorithm. In two or three
+dimensions it uses the KD-tree for explicit finite thresholds. The default
+threshold is the usual Rips radius computed with the same Float64 pointwise
+distances. The backend returns birth and death simplices and supports modulus 2
+and `reps=false`.
 
 For a tight explicit threshold, `ripserer(points; threshold=1.0, radius_graph=true)`
 uses the standard cohomology backend with a sparse Euclidean radius graph built

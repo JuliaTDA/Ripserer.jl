@@ -88,11 +88,12 @@ diagram, and the last is the (`dim_max`)-dimensional diagram.
     Requires a nonnegative cutoff and no representatives in H₂ or above.
     Use `alg=:cohomology` for the default reduction.
 
-  - `:reduced_rips`: Exact `H₀` and `H₁` barcodes over F₂ for a vector of 2D or 3D
-    Euclidean points. Uses pointwise Float64 distances, which can differ from the
-    matrix-based Euclidean distances by rounding. Supports nonnegative cutoffs,
-    explicit thresholds, and birth/death simplices. Use with `reps=false` and
-    `dim_max=0` or `dim_max=1`. See [Koyama et al.](https://arxiv.org/abs/2307.16333).
+  - `:reduced_rips`: Exact Euclidean barcodes over F₂ without a dense distance matrix.
+    Use `dim_max=0` for points with 1 to 16 coordinates or `dim_max=1` for 2D or 3D
+    points. Uses pointwise Float64 distances, which can differ from the matrix-based
+    Euclidean distances by rounding. Supports nonnegative cutoffs, explicit thresholds,
+    and birth/death simplices. Use with `reps=false`. See
+    [Koyama et al.](https://arxiv.org/abs/2307.16333) for the H₁ reduction.
 
   - `:redzed`: RedZeD for dense, unweighted Rips filtrations over F₂. Uses
     Float64 grades with birth and death simplices. Requires finite positive
