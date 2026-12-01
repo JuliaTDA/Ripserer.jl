@@ -9,6 +9,8 @@ function _planar_root_size(n, degree)
     return b
 end
 
+_planar_mark(i, n) = (2n^2 + 1) * i + i^2
+
 # Small rational displacement realizing a strict order that refines every true
 # squared distance, including ties. The original edge labels recover the endpoints.
 # Differences of the marks recover both i-j and i+j. The expansion of a
@@ -16,7 +18,7 @@ end
 # squared mark difference; the latter is unique to the unordered pair.
 function _planar_refine(points)
     n = big(length(points))
-    marks = [(2n^2 + 1) * i + big(i)^2 for i in eachindex(points)]
+    marks = [_planar_mark(big(i), n) for i in eachindex(points)]
     span = maximum(p -> max(p...), points)
     scale = 16 * (big(span) + 1) * (last(marks) + 1)^2
     return [(scale * p[1] + marks[i], scale * p[2]) for (i, p) in enumerate(points)]
@@ -120,15 +122,16 @@ end
 function _planar_bridge_apices(points, apices, red, blue, radius_squared)
     apex_count, red_count = length(apices), length(red)
     total = apex_count + red_count + length(blue)
-    if total <= 24
-        return [
-            i for i in eachindex(apices) if any(
-                _planar_dist2(points[apices[i]], points[j]) <= radius_squared &&
-                    _planar_dist2(points[apices[i]], points[k]) <= radius_squared &&
-                    _planar_dist2(points[j], points[k]) <= radius_squared for j in red for
-                k in blue
-            )
-        ]
+    if total <= 96
+        close = [_planar_dist2(points[j], points[k]) <= radius_squared for j in red, k in blue]
+        result = Int[]
+        for i in eachindex(apices)
+            apex = points[apices[i]]
+            left = findall(j -> _planar_dist2(apex, points[j]) <= radius_squared, red)
+            right = findall(j -> _planar_dist2(apex, points[j]) <= radius_squared, blue)
+            any(close[j, k] for j in left for k in right) && push!(result, i)
+        end
+        return result
     end
     block_size = _planar_root_size(total, 16)
     divisor = _planar_root_size(block_size, 24)
@@ -285,6 +288,79 @@ function _planar_implicit_face(original, refined, walk)
     )
 end
 
+# Test on unperturbed sites at the end of each tied grade. A row sorted by
+# original distance suffices: first_true removes all occurrences of a tested grade.
+function _planar_original_face(points, walk)
+    nodes = _PlanarOrder.compact_sorted!(sort(walk; alg=Base.Sort.MergeSort))
+    active = maximum(
+        _planar_dist2(points[walk[k]], points[walk[mod1(k + 1, length(walk))]])
+        for k in eachindex(walk)
+    )
+    length(nodes) <= 3 && return active
+    if length(walk) == length(nodes) == 4
+        return max(
+            active,
+            min(
+                _planar_dist2(points[walk[1]], points[walk[3]]),
+                _planar_dist2(points[walk[2]], points[walk[4]]),
+            ),
+        )
+    end
+    local_points = points[nodes]
+    local_walk = [searchsortedfirst(nodes, v) for v in walk]
+    length(nodes) <= 10 && return _planar_small_face_grade(local_points, local_walk, active)
+
+    index = _PlanarOrder.order_index(local_points, _planar_root_size(length(nodes), 8))
+    pair = _PlanarOrder.first_true(
+        index,
+        (t, pair) -> t >= active && _planar_shadow_null(index.sites, local_walk, t, pair),
+    )
+    isnothing(pair) && error("the final planar Rips simplex must fill every bounded face")
+    return _planar_dist2(local_points[pair[1]], local_points[pair[2]])
+end
+
+# For at most ten sites the 45 edge coordinates fit in a single word. Insert
+# triangle boundaries in original grade order, testing the walk after each insert.
+function _planar_small_face_grade(points, walk, active)
+    n = length(points)
+    function bit(i, j)
+        row, column = minmax(i, j)
+        return UInt64(1) << ((column - 1) * (column - 2) ÷ 2 + row - 1)
+    end
+    boundary = UInt64(0)
+    for k in eachindex(walk)
+        boundary ⊻= bit(walk[k], walk[mod1(k + 1, length(walk))])
+    end
+    iszero(boundary) && return active
+
+    distances = [_planar_dist2(x, y) for x in points, y in points]
+    triangles = [
+        (
+            max(distances[i, j], distances[j, k], distances[i, k]),
+            bit(i, j) ⊻ bit(j, k) ⊻ bit(i, k),
+        ) for k in 1:n for j in 1:(k - 1) for i in 1:(j - 1)
+    ]
+    sort!(triangles)
+    basis = zeros(UInt64, n * (n - 1) ÷ 2)
+    for (grade, column) in triangles
+        while !iszero(column)
+            pivot = 64 - leading_zeros(column)
+            if iszero(basis[pivot])
+                basis[pivot] = column
+                break
+            end
+            column ⊻= basis[pivot]
+        end
+        while !iszero(boundary)
+            column = basis[64 - leading_zeros(boundary)]
+            iszero(column) && break
+            boundary ⊻= column
+        end
+        iszero(boundary) && return max(active, grade)
+    end
+    error("the final planar Rips simplex must fill every bounded face")
+end
+
 # Trace both banks of each undirected edge, retaining a face index per directed dart.
 function _planar_dart_faces(points, edges)
     n = length(points)
@@ -335,11 +411,62 @@ function _planar_dart_faces(points, edges)
     return walks, face
 end
 
-# Pair refined births with local filling grades on the reversed face-dual tree.
-function _planar_subquadratic_pairs(points)
+# For modest clouds, a linear scan is cheaper than constructing a block order
+# index. This bounded path uses the same perturbation as _planar_refine, with
+# the integer coefficients of the squared distance compared in order.
+function _planar_scan_rng(points)
+    n = Int64(length(points))
+    marks = [_planar_mark(i, n) for i in Int64(1):n]
+    function shorter(i, j, k, l, left, right)
+        left == right || return left < right
+        a, b = marks[j] - marks[i], marks[l] - marks[k]
+        # For n <= 512 and bounded Int64 lattice coordinates < 2^31, the
+        # products fit in Int64. BigInt lattices retain exact arithmetic.
+        first_order = a * (points[j][1] - points[i][1])
+        second_order = b * (points[l][1] - points[k][1])
+        return first_order == second_order ? abs(a) < abs(b) : first_order < second_order
+    end
+    edges = Tuple{Int,Int}[]
+    nearest = zeros(Int, 8)
+    distances = Vector{typeof(points[1][1])}(undef, length(points))
+    for i in eachindex(points)
+        fill!(nearest, 0)
+        for j in eachindex(points)
+            i == j && continue
+            dx, dy = _PlanarOrder.difference(points[j], points[i])
+            distances[j] = dx^2 + dy^2
+            # Replace the subunit horizontal perturbation by half a unit
+            # with the same sign. No octant boundary lies strictly between them.
+            octant = _planar_octant(2dx + sign(j - i), 2dy)
+            k = nearest[octant]
+            if iszero(k) || shorter(i, j, i, k, distances[j], distances[k])
+                nearest[octant] = j
+            end
+        end
+        for j in nearest
+            j > i || continue
+            grade = distances[j]
+            blocked = any(eachindex(points)) do k
+                k != i && k != j && shorter(i, k, i, j, distances[k], grade) &&
+                    shorter(j, k, i, j, _planar_dist2(points[j], points[k]), grade)
+            end
+            blocked || push!(edges, (i, j))
+        end
+    end
+    return edges
+end
+
+# A maximum spanning tree in the reversed dual uses the edges omitted by the
+# ascending primal sweep. Ties in original deaths are interchangeable once the
+# refinement is coarsened back to the original filtration.
+function _planar_subquadratic_pairs(points; original_grades=false)
     refined = _planar_refine(points)
-    index = _PlanarOrder.order_index(refined, _planar_root_size(length(points), 8))
-    edges = _PlanarOrder.rng_edges(index)
+    edges = if original_grades && length(points) <= 512
+        _planar_scan_rng(points)
+    else
+        index = _PlanarOrder.order_index(refined, _planar_root_size(length(points), 8))
+        _PlanarOrder.rng_edges(index)
+    end
     sort!(
         edges; alg=Base.Sort.MergeSort, by=e -> _planar_dist2(refined[e[1]], refined[e[2]])
     )
@@ -355,7 +482,14 @@ function _planar_subquadratic_pairs(points)
     result = Tuple{BigInt,BigInt}[]
     isempty(omitted) && return result
     walks, face = _planar_dart_faces(refined, edges)
-    deaths = [_planar_implicit_face(points, refined, w) for w in walks]
+    deaths = if original_grades
+        [begin
+            grade = big(_planar_original_face(points, walk))
+            (grade, grade)
+        end for walk in walks]
+    else
+        [_planar_implicit_face(points, refined, w) for w in walks]
+    end
     pushfirst!(deaths, (maximum(first, deaths) + 1, big(0)))
     dual = IntDisjointSets(length(deaths))
     for k in Iterators.reverse(omitted)

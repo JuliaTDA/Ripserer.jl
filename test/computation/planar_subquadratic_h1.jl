@@ -105,3 +105,52 @@ end
         @test output == expected
     end
 end
+
+@testset "Original-grade planar H₁" begin
+    grid = [(x, y) for x in 0:2 for y in 0:2]
+    for mask in 0:(2^length(grid) - 1)
+        cloud = [p for (i, p) in enumerate(grid) if isodd(mask >> (i - 1))]
+        @test planar_rips_h1(cloud; backend=:real, squared=true) == ordinary_pairs(cloud)
+    end
+
+    # Rational points from four arcs of the same circle force a large cocircular
+    # face. Include a duplicate, a site on a slit, and alternate coordinate types.
+    arc = [((1 - t^2)/(1 + t^2), 2t/(1 + t^2)) for t in (0//1, 1//4, 1//2, 3//4)]
+    circle = vcat(arc, [(-y, x) for (x, y) in arc], [(-x, -y) for (x, y) in arc],
+        [(y, -x) for (x, y) in arc])
+    ring = [(100x, 100y) for (x, y) in circle]
+    rng = MersenneTwister(25031)
+    fixtures = [
+        circle,
+        [ring; [(60, 0), (30, 0), (60, 0)]],
+        [(float(x), float(y)) for (x, y) in circle],
+        [(i//3, 2i//7) for i in -9:9],
+        [(x//big(2)^1100, y//big(2)^1100) for (x, y) in grid],
+        [(x//5, y//7) for (x, y) in grid],
+        [(rand(rng), rand(rng)) for _ in 1:40],
+    ]
+    for points in fixtures
+        expected = ordinary_pairs(points)
+        @test planar_rips_h1(points; backend=:real, squared=true) == expected
+        @test planar_rips_h1(shuffle(rng, points); backend=:real, squared=true) == expected
+        lattice, _ = TDARipserer._planar_lattice(points)
+        refined = TDARipserer._planar_refine(lattice)
+        index = TDARipserer._PlanarOrder.order_index(refined, 2)
+        @test sort!(TDARipserer._planar_scan_rng(lattice)) ==
+            TDARipserer._PlanarOrder.rng_edges(index)
+    end
+    @test death(only(planar_rips_h1(grid[[1, 2, 4, 5]]; backend=:real))) == sqrt(2.0)
+    @test_throws ArgumentError planar_rips_h1([(Inf, 1.0)]; backend=:real)
+end
+
+@testset "Automatic planar H₁ grid dispatch" begin
+    for side in (8, 16)
+        grid = [(x//3, y//3) for x in 1:side for y in 1:side]
+        @test TDARipserer._planar_auto_grid(first(TDARipserer._planar_lattice(grid)))
+        @test planar_rips_h1(grid; squared=true) == ordinary_pairs(grid)
+        grid[end] = (grid[end][1], grid[end][2] + 1//7)
+        @test !TDARipserer._planar_auto_grid(first(TDARipserer._planar_lattice(grid)))
+    end
+    smaller = [(x, y) for x in 1:7 for y in 1:7]
+    @test !TDARipserer._planar_auto_grid(first(TDARipserer._planar_lattice(smaller)))
+end

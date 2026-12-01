@@ -302,6 +302,22 @@ function _planar_general_pairs(points)
     return [(values[a], values[b]) for (a, b) in indices]
 end
 
+# _planar_lattice sorts sites lexicographically and translates both coordinate
+# minima to zero. Recognize only the square-grid family measured in the benchmark.
+_planar_auto_grid(points) = false
+function _planar_auto_grid(points::Vector{NTuple{2,Int64}})
+    n = length(points)
+    64 <= n <= 256 || return false
+    side = isqrt(n)
+    side^2 == n || return false
+    step = points[2][2]
+    step > 0 || return false
+    return all(
+        points[1 + x * side + y] == (x * step, y * step) for
+        x in 0:(side - 1) for y in 0:(side - 1)
+    )
+end
+
 """
     planar_rips_h1(points; squared=false, backend=:auto)
 
@@ -326,14 +342,24 @@ These general paths sort all pair lengths and use quadratic global storage.
 Pass `backend=:subquadratic` to select the deterministic implicit-distance, grid-shadow
 backend on any cloud. It handles ties by exact rank refinement and returns the same
 positive intervals. Its worst-case arithmetic-operation count is truly subquadratic,
-with large constants. The default favors the practical algorithms above.
+with large constants.
+
+Use `backend=:real` for an alternative that refines the edge order to construct the
+relative-neighborhood graph and then computes local face filling directly in the
+original coordinates, with every tied grade processed as a whole. Both implicit
+backends handle exactly the represented integer, rational and floating coordinates,
+including collinear and cocircular sites. The default selects the original-grade
+path for complete axis-aligned square grids of side 8 through 16 on the bounded
+integer lattice, and uses the convex or general path elsewhere.
 """
 function planar_rips_h1(input::AbstractVector; squared::Bool=false, backend::Symbol=:auto)
-    backend in (:auto, :subquadratic) || throw(ArgumentError("unknown planar H₁ backend"))
+    backend in (:auto, :subquadratic, :real) || throw(ArgumentError("unknown planar H₁ backend"))
     points, scale = _planar_lattice(input)
     result = Tuple{Rational{BigInt},Rational{BigInt}}[]
     if length(points) >= 4
-        pairs = if backend === :subquadratic
+        pairs = if backend === :real || (backend === :auto && _planar_auto_grid(points))
+            _planar_subquadratic_pairs(points; original_grades=true)
+        elseif backend === :subquadratic
             _planar_subquadratic_pairs(points)
         else
             convex = _planar_convex_pairs(points)

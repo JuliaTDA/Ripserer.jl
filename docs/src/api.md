@@ -73,6 +73,31 @@ O(n^(2−1/384) log^15(2+n)) arithmetic and comparison operations. Rational bit
 complexity and Julia wall time depend on coordinate representation. The large
 constants in the geometric construction make `backend=:auto` the practical default.
 
+To compute face filling and pair events at the original, simultaneous distance grades:
+
+```julia
+planar_rips_h1(points; backend=:real, squared=true)
+```
+
+This backend uses the same exact lattice refinement to choose the
+relative-neighborhood graph and trace its face boundaries. It uses the unperturbed
+coordinates for the face tests, with closed cutoffs and a search over original
+distance grades. A bounded-size graph scan uses the lattice coordinates and
+compares perturbation coefficients to break ties. It accepts the same integer,
+rational, and floating-point inputs, including collinear and cocircular sites.
+
+The original-grade path reuses the block and grid-shadow queries above, within
+the same arithmetic-operation bound after lattice normalization. The stronger
+O(n^(15/8) log²(2+n)) exact-real bound uses different circle-cutting and
+nearest-neighbor algorithms. The practical default selects `:real` for complete
+axis-aligned square grids with side lengths of 8 through 16 sites when normalized
+coordinates fit the bounded integer lattice. Other inputs follow the existing
+convex or general route.
+
+Run `julia --project benchmark/planar_rips_h1.jl` from the repository root to
+compare timings and allocated bytes. The script checks exact squared barcodes
+against ordinary Rips reduction.
+
 ## Planar edge events
 
 ```@docs
