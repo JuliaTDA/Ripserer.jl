@@ -396,6 +396,8 @@ end
 _alpha_highdim_grades!(dicts, triangulation, points) = false
 function _alpha_highdim_grades!(dicts, triangulation, points::Vector{SVector{D,Float64}}) where {D}
     4 <= D <= 6 && size(triangulation, 1) == D + 1 || return false
+    # Each maximal simplex contributes D + 1 facets, and each facet is shared by at most two.
+    sizehint!(dicts[D], cld((D + 1) * size(triangulation, 2), 2))
     if _alpha_maximal_grades!(dicts, triangulation, points, Val(D + 1)) &&
             _alpha_finish_faces!(dicts, points, Val(D))
         return true
