@@ -263,7 +263,7 @@ end
 @inline Base.getindex(ranks::_CubicalSparseRanks, i::Integer) = @inbounds ranks.ranks[i]
 @inline Base.setindex!(ranks::_CubicalSparseRanks, x, i::Integer) = @inbounds ranks.ranks[i] = x
 
-function _cubical_sparse_ranks(rows, cells)
+function _cubical_sparse_ranks(rows, cells, buffer=nothing)
     masks = zeros(UInt64, cld(cells, 128))
     @inbounds for face in rows
         offset = (face - 1) >>> 1
@@ -275,8 +275,12 @@ function _cubical_sparse_ranks(rows, cells)
         offsets[word] = count
         count += count_ones(masks[word])
     end
-    return _CubicalSparseRanks(masks, offsets, Vector{Int32}(undef, count))
+    return _CubicalSparseRanks(masks, offsets, _cubical_row_buffer(buffer, count))
 end
+
+_cubical_row_buffer(::Nothing, n) = Vector{Int32}(undef, n)
+_cubical_row_buffer(buffer::Vector{Int32}, n) =
+    length(buffer) == n ? buffer : Vector{Int32}(undef, n)
 
 function _cubical_ranked_rows(filtration, dual, grades, ::Nothing)
     shape, limit = size(filtration.cubemap), threshold(filtration)
@@ -301,7 +305,8 @@ function _cubical_ranked_rows(filtration, dual, grades, keys::Union{_CubicalPack
     return _cubical_ordered_squares(filtration, dual, grades, keys, ranks), ranks
 end
 
-function _cubical_ordered_squares(filtration, dual, grades, keys, ranks, ::Val{Shared}=Val(false)) where {Shared}
+function _cubical_ordered_squares(filtration, dual, grades, keys, ranks, ::Val{Shared}=Val(false),
+                                  buffer=nothing) where {Shared}
     shape, limit = size(filtration.cubemap), threshold(filtration)
     positions = _cubical_positions(keys)
     all_grades = Val(keys isa _CubicalRankKeys && limit == keys.levels)
@@ -315,7 +320,7 @@ function _cubical_ordered_squares(filtration, dual, grades, keys, ranks, ::Val{S
         n += count
     end
     ids = Shared ? _cubical_shared_square_ids(grades, n, shape, size(filtration.data)) :
-          Vector{Int32}(undef, n)
+          _cubical_row_buffer(buffer, n)
     _foreach_cubical_square(shape, grades, dual, limit, all_grades) do id
         @inbounds begin
             grade = Int(_cubical_grade_key(keys, grades[id])) + 1
@@ -747,6 +752,43 @@ function _cubical_tree_rows(filtration, dual, grades, keys::_CubicalRankKeys{tru
     return _cubical_ordered_squares(filtration, dual, grades, keys, nothing), grades
 end
 
+# The sorted square IDs and rank vector contain only internal cell data. Keep
+# one pair up to 32 MiB, borrowed exclusively while a reduction uses it.
+const _CubicalByteRowBuffers = Tuple{Vector{Int32},Vector{Int32}}
+const _cubical_byte_row_buffers = Ref{Union{Nothing,_CubicalByteRowBuffers}}(nothing)
+const _cubical_byte_row_lock = ReentrantLock()
+
+function _use_cubical_byte_row_workspace(filtration, keys)
+    return keys isa _CubicalPackedKeys && eltype(filtration.data) === UInt8 &&
+           (1 << 18) <= length(filtration.data) <= (1 << 21) &&
+           ccall(:jl_generating_output, Cint, ()) == 0
+end
+
+function _reduce_cubical_with_byte_rows(
+    filtration, cutoff, verbose, primal, dual, keys, levels, output, grades, plan
+)
+    buffers = lock(_cubical_byte_row_lock) do
+        cached = _cubical_byte_row_buffers[]
+        _cubical_byte_row_buffers[] = nothing
+        return cached
+    end
+    ids, values = isnothing(buffers) ? (nothing, nothing) : buffers
+    rows = _cubical_ordered_squares(filtration, dual, grades, keys, nothing, Val(false), ids)
+    ranks = _cubical_sparse_ranks(rows, length(grades), values)
+    try
+        return _reduce_cubical_middle_tree(
+            filtration, cutoff, verbose, primal, dual, keys, levels, output,
+            grades, plan, rows, ranks, nothing
+        )
+    finally
+        if sizeof(rows) + sizeof(ranks.ranks) <= (32 << 20)
+            lock(_cubical_byte_row_lock) do
+                _cubical_byte_row_buffers[] = (rows, ranks.ranks)
+            end
+        end
+    end
+end
+
 function _cubical_tree_pivots(rows, ranks, links, offsets, columns, keys)
     pivots = zeros(Int32, length(rows))
     return pivots, _project_cubical_rows!(pivots, ranks, rows, links, offsets), 0, ranks
@@ -878,6 +920,11 @@ function _cubical_middle_work(filtration::Cubical{3}, cutoff, verbose, primal, d
         rows, ranks = fetch(rows_task)::Tuple{Vector{Int32},Vector{R}}
     else
         plan = _cubical_sorted_columns(filtration, primal, dual, grades, keys)
+        if _use_cubical_byte_row_workspace(filtration, keys)
+            return _reduce_cubical_with_byte_rows(
+                filtration, cutoff, verbose, primal, dual, keys, levels, output, grades, plan
+            )
+        end
         rows, ranks = _cubical_tree_rows(filtration, dual, grades, keys)
     end
     return _reduce_cubical_middle_tree(

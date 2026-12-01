@@ -1022,6 +1022,25 @@ end
     end
 end
 
+@testset "Byte cubical row buffers stay private across reductions" begin
+    rng = MersenneTwister(271044)
+    input = Float64.(rand(rng, UInt8, 64, 64, 64))
+    shifted = reverse(input; dims=2)
+    options = (; alg=:cubical_union_find, dim_max=2)
+    signature(result) = map(_simplex_signature, result)
+    expected = signature(ripserer(Cubical(input); options...))
+    expected_shifted = signature(ripserer(Cubical(shifted; threshold=96); options...))
+    retained = ripserer(Cubical, input; options...)
+    @test signature(retained) == expected
+    for _ in 1:2
+        first = Threads.@spawn ripserer(Cubical, input; options...)
+        second = Threads.@spawn ripserer(Cubical, shifted; options..., threshold=96)
+        @test signature(fetch(first)) == expected
+        @test signature(fetch(second)) == expected_shifted
+    end
+    @test signature(retained) == expected
+end
+
 @testset "Exact cubical grade ranks" begin
     rng = MersenneTwister(163141)
     for T in (Float32, Float64), shape in ((64, 64, 128), (22, 21, 19), (5, 4, 3))
