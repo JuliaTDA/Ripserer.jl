@@ -725,7 +725,24 @@ end
 
 # A witness must cover the whole current closed neighborhood. The bitset
 # rejects missing links before consulting the ranks of the remaining links.
+function _dense_backward_dominator(adjacency, ranks, common, active, u, v, rank)
+    @inbounds for w in active
+        (w == u || w == v) && continue
+        missing = zero(UInt64)
+        @simd for k in eachindex(common)
+            missing |= common[k] & ~adjacency[k, w]
+        end
+        iszero(missing) && all(z -> @inbounds(ranks[z, w] <= rank), active) && return w
+    end
+    return zero(eltype(active))
+end
+
 function _backward_dominator(adjacency, ranks, common, active, u, v, rank)
+    # Dense rank tables are capped at 4096 vertices. On multiword
+    # neighborhoods in this range it pays to reduce missing bits in SIMD.
+    if ranks isa Matrix{Int32} && length(common) >= 16
+        return _dense_backward_dominator(adjacency, ranks, common, active, u, v, rank)
+    end
     @inbounds for w in active
         (w == u || w == v) && continue
         covered = true
