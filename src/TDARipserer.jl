@@ -18,6 +18,7 @@ using Distances
 using IterTools
 using Graphs
 using MiniQhull
+import NearestNeighbors
 using NearestNeighbors: KDTree, get_leaf_range, inrange!, knn, nn
 using TDAPersistenceDiagrams
 using ProgressMeter

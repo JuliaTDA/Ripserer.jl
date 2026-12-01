@@ -1,5 +1,7 @@
 # Unreleased
 
+* Use paired KD-tree traversal and ordered sparse assembly for large, low-dimensional
+  Euclidean Rips radius graphs.
 * Copy static floating-point coordinates directly when building point matrices.
 * Precompile the 3D cubical backend on Julia 1.9 and later using small
   deterministic inputs, including the large ranked kernels.

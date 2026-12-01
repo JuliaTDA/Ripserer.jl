@@ -287,7 +287,8 @@ faster.
 
 For Float32 and Float64 Euclidean point clouds (up to 16 dimensions) with an
 explicit finite nonnegative threshold, set `radius_graph=true` to build the sparse
-adjacency directly using a KD-tree.
+adjacency directly using a KD-tree. Large clouds up to four dimensions can use
+paired KD-tree traversal with direct sparse assembly.
 Edge weights are evaluated point by point and tested against the inclusive
 threshold. Floating-point weights can differ from the matrix-based computation,
 including when choosing a threshold from a previously computed distance matrix.
@@ -356,7 +357,7 @@ function Rips{I}(
 end
 function Rips{I}(
     points::AbstractVector; metric=Euclidean(1e-12), threshold=nothing, sparse=false,
-    radius_graph::Union{Bool,Symbol}=false, kwargs...
+    radius_graph::Union{Bool,Symbol}=false, verbose=false
 ) where {I}
     if !allunique(points)
         @warn "points not unique"
@@ -380,20 +381,27 @@ function Rips{I}(
                 tree = KDTree(X)
                 search_radius = _radius_search_bound(radius, d)
                 if radius_graph === true || _sparse_radius_sample(tree, X, search_radius)
-                    adj = _radius_adjacency(tree, X, metric, radius, search_radius)
-                    return Rips{I}(adj; threshold=radius, kwargs...)
+                    adj = if n >= 1024 && d <= 4 && !iszero(radius) &&
+                            isdefined(NearestNeighbors, :inrange_pairs)
+                        pairs = NearestNeighbors.inrange_pairs(tree, search_radius)
+                        _radius_pair_adjacency(pairs, X, metric, radius)
+                    else
+                        _radius_adjacency(tree, X, metric, radius, search_radius)
+                    end
+                    # Both builders own symmetric matrices with positive edges below the cutoff.
+                    return Rips{I,T,typeof(adj)}(adj, radius)
                 end
             end
         end
         return _owned_euclidean_rips(I, X, metric; threshold,
-            sparse=sparse || radius_graph === true, kwargs...)
+            sparse=sparse || radius_graph === true, verbose)
     end
     if metric isa Euclidean
         return _owned_euclidean_rips(I, to_matrix(points), metric; threshold,
-            sparse=sparse || radius_graph === true, kwargs...)
+            sparse=sparse || radius_graph === true, verbose)
     end
     return Rips{I}(distances(points, metric); threshold,
-        sparse=sparse || radius_graph === true, kwargs...)
+        sparse=sparse || radius_graph === true, verbose)
 end
 
 function _owned_euclidean_rips(
@@ -518,6 +526,66 @@ function _radius_adjacency(tree, X::Matrix{T}, metric, radius::T, search_radius)
         end
     end
     return sparse(rows, cols, weights, size(X, 2), size(X, 2))
+end
+
+function _radius_pair_adjacency(pairs, X::Matrix{T}, metric, radius::T) where {T}
+    n = size(X, 2)
+    lower, upper = zeros(Int, n), zeros(Int, n)
+    grades = Vector{T}(undef, length(pairs))
+    retained = 0
+    # The pair query reports each pair in increasing vertex order, exactly once.
+    @inbounds for (i, j) in pairs
+        weight = evaluate(metric, view(X, :, i), view(X, :, j))
+        weight <= radius || continue
+        iszero(weight) && throw(ArgumentError("zero edges in input matrix"))
+        retained += 1
+        pairs[retained] = (i, j)
+        grades[retained] = weight
+        lower[j] += 1
+        upper[i] += 1
+    end
+
+    colptr = Vector{Int}(undef, n + 1)
+    upper_start = Vector{Int}(undef, n)
+    colptr[1] = 1
+    @inbounds for i in 1:n
+        upper_start[i] = colptr[i] + lower[i]
+        colptr[i + 1] = upper_start[i] + upper[i]
+        lower[i] = colptr[i]
+        upper[i] = upper_start[i]
+    end
+    rows = Vector{Int}(undef, 2 * retained)
+    weights = Vector{T}(undef, 2 * retained)
+    @inbounds for k in 1:retained
+        i, j = pairs[k]
+        pos = upper[i]
+        rows[pos] = j
+        weights[pos] = grades[k]
+        upper[i] += 1
+    end
+
+    # Visit sources in order so the lower half of each column arrives sorted.
+    @inbounds for i in 1:n
+        for forward in upper_start[i]:(colptr[i + 1] - 1)
+            j = rows[forward]
+            reverse = lower[j]
+            rows[reverse] = i
+            weights[reverse] = weights[forward]
+            lower[j] += 1
+        end
+        upper[i] = upper_start[i]
+    end
+    # Visiting the sorted lower halves in column order sorts the upper halves.
+    @inbounds for j in 1:n
+        for reverse in colptr[j]:(upper_start[j] - 1)
+            i = rows[reverse]
+            forward = upper[i]
+            rows[forward] = j
+            weights[forward] = weights[reverse]
+            upper[i] += 1
+        end
+    end
+    return SparseMatrixCSC(n, n, colptr, rows, weights)
 end
 
 # Pad the tree's squared-distance bound for rounding and underflow. Callers

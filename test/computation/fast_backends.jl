@@ -53,6 +53,28 @@ end
         Rips(points; sparse=true, threshold=1, metric=Cityblock()).adj
 end
 
+@testset "Paired radius queries preserve the ordered sparse graph" begin
+    rng = Random.Xoshiro(8157)
+    for T in (Float32, Float64), dim in (2, 3)
+        side = dim == 2 ? 32 : 11
+        points = [ntuple(k -> T(cell[k]), dim) for cell in CartesianIndices(ntuple(_ -> side, dim))][:]
+        shuffle!(rng, points)
+        X = PH.to_matrix(points)
+        tree = PH.KDTree(X)
+        metric = Euclidean(1e-12)
+        for cutoff in (prevfloat(one(T)), one(T), prevfloat(sqrt(T(2))), sqrt(T(2)))
+            reference = PH._radius_adjacency(tree, X, metric, cutoff, PH._radius_search_bound(cutoff, dim))
+            for mode in (true, :auto)
+                filtration = Rips{Int32}(points; threshold=cutoff, radius_graph=mode, verbose=true)
+                actual = filtration.adj
+                @test issparse(actual) && actual.colptr == reference.colptr &&
+                      rowvals(actual) == rowvals(reference) && isequal(nonzeros(actual), nonzeros(reference))
+                @test threshold(filtration) === cutoff
+            end
+        end
+    end
+end
+
 @testset "RedZeD endpoint and simplex parity" begin
     rng = MersenneTwister(19)
     square = [0.0 1 2 1; 1 0 1 2; 2 1 0 1; 1 2 1 0]
