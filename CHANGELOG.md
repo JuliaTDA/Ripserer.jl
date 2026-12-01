@@ -1,5 +1,6 @@
 # Unreleased
 
+* Copy static floating-point coordinates directly when building point matrices.
 * Precompile the 3D cubical backend on Julia 1.9 and later using small
   deterministic inputs, including the large ranked kernels.
 * Sort continuous 3D cubical vertex grades in buckets and reuse the sort

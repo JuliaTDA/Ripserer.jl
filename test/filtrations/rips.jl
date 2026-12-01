@@ -23,6 +23,18 @@ include("interfacetest.jl")
     end
 end
 
+@testset "Static point coordinates own their matrix" begin
+    for T in (Float32, Float64)
+        points = [SVector{3,T}(-zero(T), T(Inf), one(T)), SVector{3,T}(T(NaN), T(2), T(3))]
+        matrix = TDARipserer.to_matrix(points)
+        @test isequal(matrix, T[-0.0 NaN; Inf 2; 1 3])
+        matrix[1, 1] = one(T)
+        @test isequal(points[1][1], -zero(T))
+    end
+    @test size(TDARipserer.to_matrix(fill(SVector{0,Float64}(), 2))) == (0, 2)
+    @test_throws BoundsError TDARipserer.to_matrix(SVector{3,Float64}[])
+end
+
 @testset "Rips points constructor, sparse=false" begin
     filtration = Rips([(sin(x), cos(x)) for x in range(0, 2π; length=101)[1:(end - 1)]])
     adj = adjacency_matrix(filtration)
