@@ -16,7 +16,7 @@ end
     Vineyard(simplices; dim_max=1, time=0.0)
     Vineyard(filtration::AbstractFiltration; dim_max=1, time=0.0)
 
-Incremental F2 persistence on a fixed simplicial complex. `simplices` is a
+Incremental F2 persistence on a simplicial complex. `simplices` is a
 collection of `vertices => filtration_value` pairs. Missing faces are supplied
 at the earliest coface value; explicitly specified face values must be <=
 their coface values. The filtration constructor enumerates cells through
@@ -29,8 +29,9 @@ new boundary matrix. `vines[id]` contains the knots of a continuous interval
 track, and `swaps` records crossing times and work counts. `column_additions`
 counts actual sparse F2 column additions; `transpositions` counts swaps.
 
-The complex must stay fixed. Use [`ZigzagPersistence`](@ref) for cell
-insertions/removals. At simultaneous equal-value crossings the endpoint
+[`remove_simplices!`](@ref) prunes simplices and their cofaces while reusing
+the factorization. Use [`ZigzagPersistence`](@ref) to track homology through
+insertions and removals. At simultaneous equal-value crossings the endpoint
 continuation is deterministic but need not be unique. No global matching of
 independently recomputed diagrams is used.
 
@@ -361,22 +362,172 @@ function update_vineyard!(state::Vineyard, updates; time=state.time + 1)
     return state
 end
 
+# SiRUP (Giunti–Lazovskis, Algorithm 2). A zero column has pivot 0,
+# below every nonzero pivot in the one-based row order.
+_sirup_pivot(column) = isempty(column) ? 0 : maximum(column)
+
+function _sirup_remove!(reduced, basis, basis_rows, j)
+    affected = sort!(collect(basis_rows[j]))
+    records = [j]
+    pivots = [_sirup_pivot(reduced[j])]
+    sources = Int[]
+    for i in affected
+        pivot = _sirup_pivot(reduced[i])
+        k = min(searchsortedfirst(pivots, pivot; rev=true), length(pivots))
+        push!(sources, records[k])
+        if pivot < last(pivots)
+            push!(records, i)
+            push!(pivots, pivot)
+        end
+    end
+    # Apply right to left so that each source column is still unchanged.
+    for k in reverse(eachindex(affected))
+        i, source = affected[k], sources[k]
+        symdiff!(reduced[i], reduced[source])
+        for row in basis[source]
+            columns = basis_rows[row]
+            isnothing(columns) && continue
+            if i in columns
+                delete!(columns, i)
+            else
+                push!(columns, i)
+            end
+        end
+        symdiff!(basis[i], basis[source])
+    end
+    for row in basis[j]
+        columns = basis_rows[row]
+        isnothing(columns) || delete!(columns, j)
+    end
+    return length(affected)
+end
+
 """
-    vineyard_diagrams(state; include_zero=false)
+    remove_simplices!(state, simplices; time=state.time+1)
+
+Remove a collection of vertex tuples and all their cofaces from a [`Vineyard`](@ref).
+Vertex order within a tuple is immaterial, duplicates are allowed, and every
+requested simplex must be present. Vertex labels and filtration values of
+survivors are preserved. The time must be finite and strictly increasing.
+An empty request leaves the state as it was, including its time.
+
+SiRUP updates `R = D*V` through sparse column additions in reverse filtration
+order, so cofaces are removed before their faces. Surviving cells keep their
+relative order, including ties. `column_additions` includes pruning operations.
+Vines with the same birth and death simplices keep their IDs. Other old vines
+end and other new vines start at the removal time. Use [`ZigzagPersistence`](@ref)
+for class continuation through removal events.
+
+Reference: Giunti and Lazovskis (2026), https://doi.org/10.3934/fods.2026007.
+"""
+function remove_simplices!(state::Vineyard, simplices; time=state.time + 1)
+    time = Float64(time)
+    isfinite(time) && time > state.time || throw(ArgumentError("time must be finite and increasing"))
+    removed = Set{_SimplexKey}()
+    for simplex in simplices
+        key = _simplex_key(simplex)
+        haskey(state.values, key) || throw(ArgumentError("simplex $key is not in the vineyard"))
+        push!(removed, key)
+    end
+    isempty(removed) && return state
+
+    # The filtration order places each facet before its cofaces, so this
+    # single pass extends the request to the union of the open stars.
+    deleted = falses(length(state.simplices))
+    for (i, simplex) in enumerate(state.simplices)
+        if simplex in removed || any(face -> face in removed, _facets(simplex))
+            push!(removed, simplex)
+            deleted[i] = true
+        end
+    end
+
+    basis_rows = [drop ? Set{Int}() : nothing for drop in deleted]
+    for (i, column) in enumerate(state.basis), row in column
+        deleted[row] && row != i && push!(basis_rows[row], i)
+    end
+    old_pairs = _vine_pairs(state)
+    for j in reverse(findall(deleted))
+        state.column_additions += _sirup_remove!(state.reduced, state.basis, basis_rows, j)
+    end
+
+    # Keep the old indices while pruning and compact both factors once.
+    survivors = findall(!, deleted)
+    rank = zeros(Int, length(deleted))
+    for (new, old) in enumerate(survivors)
+        rank[old] = new
+    end
+    state.reduced = [BitSet(rank[row] for row in state.reduced[i]) for i in survivors]
+    state.basis = [BitSet(rank[row] for row in state.basis[i]) for i in survivors]
+    state.simplices = state.simplices[survivors]
+    pairs = _vine_pairs(state)
+    new_ids = Dict{Tuple,Int}()
+    next_id = isempty(state.vines) ? 1 : maximum(keys(state.vines)) + 1
+    for pair in pairs
+        key = _vine_key(pair)
+        new_ids[key] = get(state.vine_ids, key) do
+            id = next_id
+            next_id += 1
+            state.vines[id] = VinePoint[]
+            id
+        end
+    end
+    ended = [pair for pair in old_pairs if !haskey(new_ids, _vine_key(pair))]
+    _record_vines!(state, state.values, time; pairs=ended)
+    state.vine_ids = new_ids
+    for simplex in removed
+        delete!(state.values, simplex)
+    end
+    state.time = time
+    _record_vines!(state, state.values, time; pairs)
+    return state
+end
+
+"""
+    remove_simplex!(state, vertices; kwargs...)
+
+Remove one simplex and its cofaces. See [`remove_simplices!`](@ref).
+"""
+remove_simplex!(state::Vineyard, vertices; kwargs...) =
+    remove_simplices!(state, (vertices,); kwargs...)
+
+"""
+    remove_observations!(state, vertices; kwargs...)
+
+Remove the given integer observation labels and every simplex containing one
+of them. See [`remove_simplices!`](@ref).
+"""
+remove_observations!(state::Vineyard, vertices; kwargs...) =
+    remove_simplices!(state, ((vertex,) for vertex in vertices); kwargs...)
+
+"""
+    vineyard_diagrams(state; include_zero=false, reps=false)
 
 Current persistence diagrams of a [`Vineyard`](@ref), with `vine_id`,
 `birth_simplex` and `death_simplex` metadata on each interval. Zero-length
 intervals are omitted by default, as in `ripserer`; they remain tracked in
 `state.vines` so diagonal crossings do not erase an interval's identity.
+With `reps=true`, each interval also has a `representative`, an F2 cycle
+stored as a vector of simplex vertex tuples in the current filtration order.
+For finite bars this is the reduced death column, and for infinite bars it
+is the change-of-basis birth column.
 """
-function vineyard_diagrams(state::Vineyard; include_zero=false)
+function vineyard_diagrams(state::Vineyard; include_zero=false, reps::Bool=false)
     intervals = [PersistenceInterval[] for _ in 0:state.dim_max]
+    positions = reps ? Dict(s => i for (i, s) in enumerate(state.simplices)) : nothing
     for pair in _vine_pairs(state)
         b = state.values[pair.birth]
         d = isnothing(pair.death) ? Inf : state.values[pair.death]
         (include_zero || b < d) || continue
+        metadata = if reps
+            column = isnothing(pair.death) ? state.basis[positions[pair.birth]] :
+                state.reduced[positions[pair.death]]
+            (; representative=[state.simplices[i] for i in column])
+        else
+            (;)
+        end
         push!(intervals[pair.dimension + 1], PersistenceInterval(b, d;
-            vine_id=state.vine_ids[_vine_key(pair)], birth_simplex=pair.birth, death_simplex=pair.death))
+            vine_id=state.vine_ids[_vine_key(pair)], birth_simplex=pair.birth,
+            death_simplex=pair.death, metadata...))
     end
     return [PersistenceDiagram(sort(intervals[d + 1]); dim=d, kind=:vineyard, time=state.time)
             for d in 0:state.dim_max]

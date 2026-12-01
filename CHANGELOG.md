@@ -1,5 +1,8 @@
 # Unreleased
 
+* Prune simplices, observations, and their cofaces from a Vineyard with SiRUP.
+  Read current representative cycles from the updated factorization.
+
 * Prune paired radius searches in higher dimensions using tight subtree bounds.
 * Use paired KD-tree traversal and ordered sparse assembly for large, low-dimensional
   Euclidean Rips radius graphs.

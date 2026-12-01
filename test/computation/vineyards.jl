@@ -89,3 +89,107 @@ end
     @test all(vine -> [knot.time for knot in vine] == [0.0, 1.0], values(state.vines))
     verify_factorization(state)
 end
+
+function verify_vineyard_cycles(state)
+    positions = Dict(s => i for (i, s) in enumerate(state.simplices))
+    for diagram in vineyard_diagrams(state; include_zero=true, reps=true), bar in diagram
+        cycle = representative(bar)
+        birth_index = positions[bar.birth_simplex]
+        @test !isempty(cycle)
+        @test all(s -> length(s) == length(bar.birth_simplex) && positions[s] <= birth_index, cycle)
+        @test bar.birth_simplex in cycle
+        boundary = BitSet()
+        for simplex in cycle
+            symdiff!(boundary, BitSet(positions[f] for f in TDARipserer._facets(simplex)))
+        end
+        @test isempty(boundary)
+
+        # Reduce the cycle against boundaries in prefixes ending immediately
+        # before and at its death simplex.
+        death_index = isnothing(bar.death_simplex) ? length(state.simplices) + 1 :
+            positions[bar.death_simplex]
+        remainder = BitSet(positions[s] for s in cycle)
+        pivots = Dict(maximum(c) => c for c in state.reduced[1:(death_index - 1)] if !isempty(c))
+        while !isempty(remainder) && haskey(pivots, maximum(remainder))
+            symdiff!(remainder, pivots[maximum(remainder)])
+        end
+        @test !isempty(remainder)
+        if !isnothing(bar.death_simplex)
+            @test remainder == state.reduced[death_index]
+        end
+    end
+end
+
+@testset "SiRUP repairs the factorization and interval representatives" begin
+    initial = [(1, 2, 3) => 4, (1, 2) => 1, (1, 3) => 2, (2, 3) => 3,
+        (4,) => 0, (9,) => 0]
+    state = Vineyard(initial)
+    original = only(vineyard_diagrams(state; reps=true)[2])
+    @test (birth(original), death(original)) == (3, 4)
+    verify_vineyard_cycles(state)
+
+    keep = state.vine_ids[((9,), nothing)]
+    ended = original.vine_id
+    @test remove_simplex!(state, (3, 2, 1); time=2) === state
+    infinite = only(vineyard_diagrams(state; reps=true)[2])
+    @test (birth(infinite), death(infinite)) == (3, Inf)
+    @test infinite.vine_id != ended
+    @test state.vine_ids[((9,), nothing)] == keep
+    @test last(state.vines[ended]).time == first(state.vines[infinite.vine_id]).time == 2
+    @test state.transpositions == 0
+    verify_factorization(state)
+    verify_vineyard_cycles(state)
+
+    snapshot = deepcopy(state)
+    @test_throws ArgumentError remove_simplices!(state, [(4,), (10,)])
+    @test_throws ArgumentError remove_observations!(state, [1]; time=2)
+    @test remove_simplices!(state, []) === state
+    @test state.simplices == snapshot.simplices
+    @test state.basis == snapshot.basis
+    @test state.reduced == snapshot.reduced
+    @test state.values == snapshot.values
+    @test state.time == snapshot.time
+
+    remove_observations!(state, [2, 2])
+    @test state.simplices == [s for s in snapshot.simplices if 2 ∉ s]
+    @test isempty(vineyard_diagrams(state)[2])
+    @test representative(original) == [(1, 2), (1, 3), (2, 3)]
+    verify_factorization(state)
+    verify_vineyard_cycles(state)
+    remove_observations!(state, [1, 3, 4, 9])
+    @test all(isempty, vineyard_diagrams(state))
+    verify_factorization(state)
+    update_vineyard!(state, Float64[])
+    @test state.time == 5
+end
+
+@testset "Batched SiRUP agrees with fresh reductions through ties and value updates" begin
+    rng = MersenneTwister(67)
+    closure = TDARipserer._simplex_closure([(1, 2, 3, 4), (2, 3, 4, 5), (1, 5, 6, 7),
+        (1, 4, 6), (3, 6, 7)])
+    total_additions = 0
+    for _ in 1:12
+        values = Dict(s => 2 * (length(s) - 1) + rand(rng, 0:2) for s in closure)
+        state = Vineyard(values; dim_max=2)
+        for _ in 1:3
+            length(state.simplices) < 4 && break
+            target = Dict(s => 2 * (length(s) - 1) + rand(rng, 0:2) for s in state.simplices)
+            update_vineyard!(state, target)
+            selected = shuffle(rng, state.simplices)[1:2]
+            remaining = [s for s in state.simplices if
+                !any(τ -> all(v -> v in s, τ), selected)]
+            additions = state.column_additions
+            remove_simplices!(state, selected)
+            total_additions += state.column_additions - additions
+            @test state.simplices == remaining
+            @test state.values == Dict(s => target[s] for s in remaining)
+            fresh = Vineyard(state.values; dim_max=2)
+            @test Set(keys(state.vine_ids)) == Set(keys(fresh.vine_ids))
+            @test endpoints(vineyard_diagrams(state; include_zero=true)) ==
+                endpoints(vineyard_diagrams(fresh; include_zero=true))
+            verify_factorization(state)
+            verify_vineyard_cycles(state)
+        end
+    end
+    @test total_additions > 0
+end

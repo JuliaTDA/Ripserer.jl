@@ -48,7 +48,7 @@ correct Betti numbers.
 
 ## Vineyards and incremental persistence
 
-`Vineyard` retains the factorization `R = D*V` on a fixed simplicial complex.
+`Vineyard` retains the factorization `R = D*V` of a simplicial filtration.
 `update_vineyard!` follows affine changes of its filtration values. Each order
 crossing conjugates and repairs the existing factorization through an adjacent
 transposition. Order-preserving changes require no column additions.
@@ -62,17 +62,54 @@ before mutating the state; affine interpolation then also satisfies them.
 
 Supply partial simplex-value updates or a full value vector in the current
 `state.simplices` order. A large permutation can involve quadratically many
-crossings and may be slower than computing one final diagram. Use zigzag for
-changes to the complex itself.
+crossings and may be slower than computing one final diagram.
+
+Use `remove_simplex!` or `remove_simplices!` to remove simplices together with
+their cofaces. `remove_observations!` removes vertices by their original labels,
+along with all simplices containing those vertices. The remaining order,
+including ties, and filtration values stay the same. The removal advances
+vineyard time by one by default. Vines keep their IDs when both defining
+simplices survive as a pair. Vines whose pairs change end at the removal time
+and the new pairs start new vines. Use zigzag to track class continuation
+through insertions or deletions.
+
+```julia
+state = Vineyard([(1, 2, 3) => 2, (1, 2) => 1, (1, 3) => 1, (2, 3) => 1])
+remove_simplex!(state, (1, 2, 3))
+loop = only(vineyard_diagrams(state; reps=true)[2])
+representative(loop)  # [(1, 2), (1, 3), (2, 3)]
+```
+
+The loop becomes an infinite bar after removal of the triangle. Request
+`reps=true` to get a snapshot of each current cycle as vertex tuples over
+`F₂`. The cycle is present at its birth and, for a finite bar, becomes a
+boundary at its death. Use `include_zero=true` to include simplex-wise
+pairs whose filtration values coincide.
 
 Run `examples/p3_algorithms.jl` for all three workflows, and `benchmark/p3.jl`
 for reproducible timings, allocation measurements and operation counters.
+Run `julia --project=. benchmark/sirup.jl` from the package directory to
+compare pruning and fresh construction at several removal fractions. The
+benchmark uses 180 seeded points in the unit square and a Rips threshold of
+0.20, yielding 8,749 simplices. These timings are the best of five warmed
+runs on an Intel Core i9-13980HX with Julia 1.12.5. SiRUP starts with the
+original factorization, and fresh construction starts with the filtered list
+of surviving simplices. Input preparation is outside both timings.
+
+| Requested observation removal | Simplices removed | SiRUP (ms) | Fresh construction (ms) | SiRUP column additions | Fresh column additions |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1% | 3.5% | 22.63 | 73.90 | 293 | 42,876 |
+| 5% | 11.9% | 23.65 | 75.99 | 2,238 | 37,935 |
+| 10% | 25.4% | 27.01 | 50.11 | 6,144 | 31,846 |
+| 25% | 54.8% | 23.55 | 28.60 | 6,655 | 16,707 |
+| 50% | 84.2% | 24.13 | 9.29 | 3,425 | 4,545 |
 
 References:
 
 - de Silva and Carlsson, [Topological estimation using witness complexes](https://doi.org/10.2312/SPBG/SPBG04/157-166).
 - Carlsson and de Silva, [Zigzag Persistence](https://arxiv.org/abs/0812.0197).
 - Cohen-Steiner, Edelsbrunner and Morozov, [Vines and vineyards](https://mrzv.org/publications/vineyards/).
+- Giunti and Lazovskis, [Pruning vineyards](https://doi.org/10.3934/fods.2026007) and its [software and datasets](https://zenodo.org/records/15481043).
 
 ```@docs
 Witness
@@ -84,5 +121,8 @@ zigzag_diagrams
 VinePoint
 Vineyard
 update_vineyard!
+remove_simplex!
+remove_simplices!
+remove_observations!
 vineyard_diagrams
 ```
