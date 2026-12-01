@@ -273,33 +273,82 @@ end
 # simplex order makes its forest identical to the edges accepted by Kruskal,
 # including the death simplices and the order of merges at tied grades.
 function _sorted_h0_edges(rips::Rips{I,T,<:Matrix}) where {I,T}
+    n = nv(rips)
+    if T === Float32 && n >= 128 && binomial(n, 2) <= typemax(UInt32)
+        return _packed_h0_edges(rips, n)
+    end
     S = edge_type(rips)
     forest = S[]
-    u = nv(rips)
-    remaining = collect(1:(u - 1))
-    best = fill!(Vector{Union{Nothing,S}}(undef, u), nothing)
+    u = n
+    remaining = collect(1:(n - 1))
+    parents = zeros(Int, n)
+    grades = Vector{T}(undef, n)
+    limit = threshold(rips)
     while !isempty(remaining)
         next_slot = lastindex(remaining)
-        closest = nothing
+        nearest_hi = nearest_lo = 0
+        nearest_grade = zero(T)
         @inbounds for (slot, v) in enumerate(remaining)
             grade = rips.adj[v, u]
-            edge = best[v]
-            if !iszero(grade) && !(grade > threshold(rips))
-                candidate = S(index((max(u, v), min(u, v))), grade)
-                if isnothing(edge) || isless(candidate, edge)
-                    best[v] = edge = candidate
-                end
+            parent = parents[v]
+            # For a fixed v, increasing the other endpoint increases the edge index.
+            if !iszero(grade) && !(grade > limit) &&
+                    (iszero(parent) || grade < grades[v] || (grade == grades[v] && u > parent))
+                parents[v] = parent = u
+                grades[v] = grade
             end
-            if !isnothing(edge) && (isnothing(closest) || isless(edge, closest))
-                closest = edge
-                next_slot = slot
+            if !iszero(parent)
+                weight = grades[v]
+                if iszero(nearest_hi) || weight <= nearest_grade
+                    lo, hi = minmax(parent, v)
+                    if iszero(nearest_hi) || weight < nearest_grade ||
+                            hi > nearest_hi || (hi == nearest_hi && lo > nearest_lo)
+                        nearest_hi, nearest_lo, nearest_grade = hi, lo, weight
+                        next_slot = slot
+                    end
+                end
             end
         end
         # If no edge crosses the cut, start another component.
-        isnothing(closest) || push!(forest, closest)
+        iszero(nearest_hi) || push!(forest, S(index((nearest_hi, nearest_lo)), nearest_grade))
         u = remaining[next_slot]
         remaining[next_slot] = last(remaining)
         pop!(remaining)
+    end
+    return sort!(forest)
+end
+
+function _packed_h0_edges(rips::Rips{I,Float32,Matrix{Float32}}, n) where {I}
+    S = edge_type(rips)
+    forest = S[]
+    no_edge = typemax(UInt64)
+    best = fill(no_edge, n)
+    prefix = [UInt32((v - 1) * (v - 2) ÷ 2) for v in 1:n]
+    limit = threshold(rips)
+    u = n
+    @inbounds for _ in 1:(n - 1)
+        # Zero marks a visited vertex. Every admissible edge key is positive.
+        best[u] = 0
+        nearest = no_edge
+        base = prefix[u]
+        @simd for v in 1:n
+            grade = rips.adj[v, u]
+            id = ifelse(v > u, prefix[v] + UInt32(u), base + UInt32(v))
+            # The high word orders grades. The low word prefers larger IDs at ties.
+            key = (UInt64(_backward_float_order(grade)) << 32) | UInt64(~id)
+            allowed = !(iszero(grade) | (grade > limit))
+            entry = min(best[v], ifelse(allowed, key, no_edge))
+            best[v] = entry
+            nearest = min(nearest, ifelse(iszero(entry), no_edge, entry))
+        end
+        if nearest == no_edge
+            u = findlast(!iszero, best)::Int
+        else
+            edge = S(~(nearest % UInt32), _backward_edge_grade(nearest))
+            push!(forest, edge)
+            first_vertex, second_vertex = vertices(edge)
+            u = iszero(best[first_vertex]) ? Int(second_vertex) : Int(first_vertex)
+        end
     end
     return sort!(forest)
 end

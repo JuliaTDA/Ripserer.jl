@@ -1634,6 +1634,25 @@ end
             @test representative.(result) == representative.(reference)
         end
     end
+
+    rng = MersenneTwister(20261201)
+    for T in (Float32, Float64), n in (127, 129, 257)
+        distances = Matrix{T}(undef, n, n)
+        for u in 1:n
+            distances[u, u] = T(-4)
+            for v in 1:(u - 1)
+                grade = v <= n ÷ 2 < u ? T(Inf) : rand(rng, T[-3, -2, 1, 2, 3, Inf])
+                distances[v, u] = distances[u, v] = grade
+            end
+        end
+        for limit in T[-2, 3, Inf]
+            filtration = Rips{Int32}(distances; threshold=limit)
+            reference = first(PH.zeroth_intervals(filtration, 0.5, false, Mod{2}, true))
+            result = only(ripserer(filtration; dim_max=0, cutoff=0.5, reps=true))
+            @test _simplex_signature(result) == _simplex_signature(reference)
+            @test representative.(result) == representative.(reference)
+        end
+    end
 end
 
 @testset "Implicit terminal Rips pairs" begin
