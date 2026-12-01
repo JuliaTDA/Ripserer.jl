@@ -1,5 +1,6 @@
 # Unreleased
 
+* Prune paired radius searches in higher dimensions using tight subtree bounds.
 * Use paired KD-tree traversal and ordered sparse assembly for large, low-dimensional
   Euclidean Rips radius graphs.
 * Copy static floating-point coordinates directly when building point matrices.

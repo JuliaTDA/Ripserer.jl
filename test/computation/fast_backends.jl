@@ -75,6 +75,40 @@ end
     end
 end
 
+@testset "Tight bounds preserve radius graphs in higher dimensions" begin
+    rng = Random.Xoshiro(4365)
+    metric = Euclidean(1e-12)
+    for T in (Float32, Float64), dim in (5, 8, 12, 16)
+        points = [ntuple(_ -> T(1000) + rand(rng, T), dim) for _ in 1:2048]
+        X = PH.to_matrix(points)
+        tree = PH.KDTree(X)
+        cutoff = minimum(1:16) do i
+            distances = [evaluate(metric, view(X, :, i), view(X, :, j)) for j in axes(X, 2) if i != j]
+            partialsort!(distances, 4)
+        end
+        for radius in (prevfloat(cutoff), cutoff, nextfloat(cutoff))
+            search_radius = PH._radius_search_bound(radius, dim)
+            @test PH._sparse_radius_sample(tree, X, search_radius)
+            reference = PH._radius_adjacency(tree, X, metric, radius, search_radius)
+            for mode in (true, :auto)
+                actual = Rips(points; threshold=radius, radius_graph=mode).adj
+                @test issparse(actual) && actual.colptr == reference.colptr &&
+                      rowvals(actual) == rowvals(reference) && isequal(nonzeros(actual), nonzeros(reference))
+            end
+        end
+    end
+
+    points = [ntuple(_ -> rand(rng), 5) for _ in 1:2048]
+    X = PH.to_matrix(points)
+    tree = PH.KDTree(X)
+    search_radius = PH._radius_search_bound(0.5, 5)
+    @test !PH._sparse_radius_sample(tree, X, search_radius)
+    reference = PH._radius_adjacency(tree, X, metric, 0.5, search_radius)
+    actual = Rips(points; threshold=0.5, radius_graph=true).adj
+    @test actual.colptr == reference.colptr && rowvals(actual) == rowvals(reference) &&
+          isequal(nonzeros(actual), nonzeros(reference))
+end
+
 @testset "RedZeD endpoint and simplex parity" begin
     rng = MersenneTwister(19)
     square = [0.0 1 2 1; 1 0 1 2; 2 1 0 1; 1 2 1 0]

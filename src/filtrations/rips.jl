@@ -287,8 +287,8 @@ faster.
 
 For Float32 and Float64 Euclidean point clouds (up to 16 dimensions) with an
 explicit finite nonnegative threshold, set `radius_graph=true` to build the sparse
-adjacency directly using a KD-tree. Large clouds up to four dimensions can use
-paired KD-tree traversal with direct sparse assembly.
+adjacency directly using a KD-tree. Large sparse clouds can use paired traversal
+and direct sparse assembly, with tight subtree bounds in higher dimensions.
 Edge weights are evaluated point by point and tested against the inclusive
 threshold. Floating-point weights can differ from the matrix-based computation,
 including when choosing a threshold from a previously computed distance matrix.
@@ -384,6 +384,12 @@ function Rips{I}(
                     adj = if n >= 1024 && d <= 4 && !iszero(radius) &&
                             isdefined(NearestNeighbors, :inrange_pairs)
                         pairs = NearestNeighbors.inrange_pairs(tree, search_radius)
+                        _radius_pair_adjacency(pairs, X, metric, radius)
+                    elseif n >= 2048 && d > 4 && !iszero(radius) &&
+                            (radius_graph === :auto || _sparse_radius_sample(tree, X, search_radius))
+                        pairs = NTuple{2,Int}[]
+                        boxes = _RipsSpatialBoxes(tree)
+                        _radius_box_pairs!(pairs, boxes, 1, 1, abs2(search_radius))
                         _radius_pair_adjacency(pairs, X, metric, radius)
                     else
                         _radius_adjacency(tree, X, metric, radius, search_radius)
@@ -526,6 +532,41 @@ function _radius_adjacency(tree, X::Matrix{T}, metric, radius::T, search_radius)
         end
     end
     return sparse(rows, cols, weights, size(X, 2), size(X, 2))
+end
+
+function _radius_leaf_pairs!(pairs, boxes, a, b, squared_radius)
+    @inbounds left, right = boxes.ranges[a], boxes.ranges[b]
+    same = a == b
+    @inbounds for i in left
+        point = boxes.points[i]
+        !same && _rips_point_gap(boxes, point, b) > squared_radius && continue
+        for j in (same ? i + 1 : first(right)):last(right)
+            if sum(abs2, point - boxes.points[j]) <= squared_radius
+                push!(pairs, minmax(boxes.labels[i], boxes.labels[j]))
+            end
+        end
+    end
+    return nothing
+end
+
+function _radius_box_pairs!(pairs, boxes, a, b, squared_radius)
+    a != b && _rips_box_gap(boxes, a, b) > squared_radius && return nothing
+    leaf_a, leaf_b = a > boxes.internal, b > boxes.internal
+    if leaf_a && leaf_b
+        _radius_leaf_pairs!(pairs, boxes, a, b, squared_radius)
+    elseif a == b
+        left, right = 2a, 2a + 1
+        _radius_box_pairs!(pairs, boxes, left, left, squared_radius)
+        _radius_box_pairs!(pairs, boxes, left, right, squared_radius)
+        _radius_box_pairs!(pairs, boxes, right, right, squared_radius)
+    elseif leaf_b || (!leaf_a && @inbounds(boxes.diameter[a] >= boxes.diameter[b]))
+        _radius_box_pairs!(pairs, boxes, 2a, b, squared_radius)
+        _radius_box_pairs!(pairs, boxes, 2a + 1, b, squared_radius)
+    else
+        _radius_box_pairs!(pairs, boxes, a, 2b, squared_radius)
+        _radius_box_pairs!(pairs, boxes, a, 2b + 1, squared_radius)
+    end
+    return nothing
 end
 
 function _radius_pair_adjacency(pairs, X::Matrix{T}, metric, radius::T) where {T}

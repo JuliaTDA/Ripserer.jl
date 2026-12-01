@@ -1,21 +1,24 @@
 # Bounding boxes for the reordered KD-tree. Leaves address contiguous points.
-struct _RipsSpatialBoxes{D}
-    points::Vector{SVector{D,Float64}}
+struct _RipsSpatialBoxes{D,T}
+    points::Vector{SVector{D,T}}
     labels::Vector{Int}
-    lower::Vector{SVector{D,Float64}}
-    upper::Vector{SVector{D,Float64}}
-    diameter::Vector{Float64}
+    lower::Vector{SVector{D,T}}
+    upper::Vector{SVector{D,T}}
+    diameter::Vector{T}
     ranges::Vector{UnitRange{Int}}
     internal::Int
 end
 
 function _RipsSpatialBoxes(points::Vector{SVector{D,Float64}}) where {D}
-    tree = KDTree(points; leafsize=8)
+    return _RipsSpatialBoxes(KDTree(points; leafsize=8))
+end
+
+function _RipsSpatialBoxes(tree::KDTree{SVector{D,T}}) where {D,T}
     internal = tree.tree_data.n_internal_nodes
     nodes = 2internal + 1
-    lower = Vector{SVector{D,Float64}}(undef, nodes)
+    lower = Vector{SVector{D,T}}(undef, nodes)
     upper = similar(lower)
-    diameter = Vector{Float64}(undef, nodes)
+    diameter = Vector{T}(undef, nodes)
     ranges = Vector{UnitRange{Int}}(undef, nodes)
     @inbounds for node in (internal + 1):nodes
         positions = get_leaf_range(tree.tree_data, node)
@@ -36,14 +39,14 @@ function _RipsSpatialBoxes(points::Vector{SVector{D,Float64}}) where {D}
     return _RipsSpatialBoxes(tree.data, tree.indices, lower, upper, diameter, ranges, internal)
 end
 
-@inline function _rips_box_gap(boxes, a, b)
+@inline function _rips_box_gap(boxes::_RipsSpatialBoxes{D,T}, a, b) where {D,T}
     @inbounds delta = max.(max.(boxes.lower[a] - boxes.upper[b],
-                                boxes.lower[b] - boxes.upper[a]), 0.0)
+                                boxes.lower[b] - boxes.upper[a]), zero(T))
     return sum(abs2, delta)
 end
 
-@inline function _rips_point_gap(boxes, point, node)
-    @inbounds delta = max.(max.(boxes.lower[node] - point, point - boxes.upper[node]), 0.0)
+@inline function _rips_point_gap(boxes::_RipsSpatialBoxes{D,T}, point, node) where {D,T}
+    @inbounds delta = max.(max.(boxes.lower[node] - point, point - boxes.upper[node]), zero(T))
     return sum(abs2, delta)
 end
 
