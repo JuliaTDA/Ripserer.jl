@@ -18,6 +18,7 @@ function to_matrix(points)
 end
 
 function to_matrix(points::Vector{SVector{D,T}}) where {D,T<:Union{Float32,Float64}}
+    isconcretetype(T) || return invoke(to_matrix, Tuple{Any}, points)
     isempty(points) && throw(BoundsError(points, 1))
     result = Matrix{T}(undef, D, length(points))
     iszero(D) && return result
