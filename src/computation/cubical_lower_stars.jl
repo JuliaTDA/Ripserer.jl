@@ -902,6 +902,10 @@ end
     iszero(_image_death_cell(pair)) && return ranks.essential
     birth = _cubical_normalized_byte_code(@inbounds data[_image_birth_cell(pair)])
     death = _cubical_normalized_byte_code(pair.death_grade)
+    return _cubical_normalized_duration_slot(ranks, birth, death)
+end
+
+@inline function _cubical_normalized_duration_slot(ranks::_CubicalNormalizedDurationRanks, birth::UInt32, death::UInt32)
     # All smaller death codes occupy the preceding triangular rows.
     preceding = (death * (death - UInt32(1))) >>> 1
     code = preceding + birth + UInt32(1)

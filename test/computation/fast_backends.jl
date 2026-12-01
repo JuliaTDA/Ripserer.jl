@@ -1006,6 +1006,22 @@ end
     end
 end
 
+@testset "Byte-ranked cubical volume pairs preserve duration ties" begin
+    endpoints = ((0, 255), (16, 17), (17, 18), (30, nothing), (43, 74),
+                 (177, 200), (0, 1), (1, 2), (22, nothing), (16, 17))
+    pairs = NTuple{4,UInt32}[
+        (i, isnothing(d) ? 0 : i + 70000, b, something(d, 0))
+        for (i, (b, d)) in enumerate(Iterators.take(Iterators.cycle(endpoints), 70001))
+    ]
+    for T in (Float32, Float64), palette in (T.(0:255) ./ 255, T.(-73:182))
+        normalized = first(palette) == 0
+        levels = normalized ? PH._CubicalByteLevels(palette) : PH._CubicalByteLevels(first(palette))
+        durations = [iszero(cell) ? Inf : Float64(palette[d + 1]) - Float64(palette[b + 1])
+                     for (_, cell, b, d) in pairs]
+        @test PH._cubical_interval_order(pairs, levels) == sortperm(durations)
+    end
+end
+
 @testset "Exact cubical grade ranks" begin
     rng = MersenneTwister(163141)
     for T in (Float32, Float64), shape in ((64, 64, 128), (22, 21, 19), (5, 4, 3))

@@ -768,7 +768,8 @@ end
 
 _cubical_materialize_middle(diagram::PersistenceDiagram, output, levels, shape) = diagram
 
-function _cubical_materialize_middle(result::_CubicalMiddlePairs, output, levels::Vector{T}, shape) where {T}
+function _cubical_materialize_middle(result::_CubicalMiddlePairs, output, levels, shape)
+    T = eltype(levels)
     packed = _cubical_pack_volume_locations(T, levels, shape)
     intervals = _cubical_ranked_intervals(result.pairs, levels, shape, T, Val(1), packed)
     return PersistenceDiagram(intervals; threshold=Float64(threshold(output)), dim=1, field=Mod{2}, filtration=output)
@@ -933,8 +934,10 @@ function _reduce_cubical_projected_columns(
     tree = _CubicalPivotTree(length(pivots))
     # At zero cutoff, rank equality determines zero persistence. Collect
     # cell IDs and exact ranks so the reducer can release its workspace before
-    # constructing intervals and their location metadata.
-    entries = keys isa _CubicalRankKeys{true} && iszero(cutoff) ?
+    # constructing intervals and their location metadata. Byte levels also
+    # use these records when a cutoff is applied to the decoded grades.
+    compact = (keys isa _CubicalRankKeys{true} && iszero(cutoff)) || _cubical_byte_pairs(keys, levels)
+    entries = compact ?
               NTuple{4,UInt32}[] : PersistenceInterval[]
     return _reduce_cubical_tree_columns!(
         tree, pivots, supports, row_offset, filtration, cutoff, verbose, keys, levels, output,
@@ -957,6 +960,14 @@ end
         push!(entries, (UInt32(edge), UInt32(death), birth_grade, death_grade))
     end
     return nothing
+end
+
+@inline function _record_cubical_middle!(
+    entries::Vector{NTuple{4,UInt32}}, grid, grades, edge, death, cutoff, levels::_CubicalByteLevels, width
+)
+    birth_grade = @inbounds grades[edge]
+    death_grade = iszero(death) ? UInt8(0) : _cubical_middle_death_grade(grades, death, width)
+    return _push_cubical_pair!(entries, edge, death, birth_grade, death_grade, cutoff, levels)
 end
 
 _cubical_middle_result(entries::Vector{PersistenceInterval}, output, levels, grades, width) =
