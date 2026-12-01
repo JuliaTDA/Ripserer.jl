@@ -107,6 +107,31 @@ end
     @test any(e -> vertices(e) == (3, 1), edges)
 end
 
+@testset "Blocked Euclidean Prim in higher dimensions" begin
+    rng = MersenneTwister(704741)
+    cloud6 = [SVector{6,Float64}(randn(rng, 6)) for _ in 1:65]
+    cloud16 = [SVector{16,Float64}(randn(rng, 16)) * 1e80 for _ in 1:137]
+    rounding = [SVector(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        SVector(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        SVector(1.0, sqrt(eps()), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
+    append!(rounding, [SVector(Float64(x), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) for x in 9:136])
+    grades(edges) = [(index(edge), birth(edge)) for edge in edges]
+
+    for p in (cloud6, cloud16, rounding), level in (nothing, 0.0, prevfloat(1.0), 1.0, Inf)
+        width = Val(isnothing(level) ? 0 : length(first(p)) ÷ 2)
+        expected, old_level = TDARipserer._euclidean_h0_forest(Int32, p, level, Val(true))
+        actual, new_level = TDARipserer._blocked_euclidean_h0_forest(Int32, p, level, width)
+        @test grades(actual) == grades(expected)
+        @test new_level === old_level
+    end
+    edges, _ = TDARipserer._blocked_euclidean_h0_forest(Int, rounding, 1.0, Val(4))
+    @test any(edge -> vertices(edge) == (3, 1), edges)
+    _, radius = TDARipserer._euclidean_h0_forest(Int, rounding, nothing, Val(true))
+    @test TDARipserer._dense_euclidean_radius(rounding) === radius
+    @test TDARipserer._rips_spatial_radius(TDARipserer._EuclideanRadiusWork(0),
+        TDARipserer._RipsSpatialBoxes(rounding)) === nothing
+end
+
 @testset "Direct radius graph" begin
     for T in (Float32, Float64)
         points = NTuple{3,T}[(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (4, 0, 0)]

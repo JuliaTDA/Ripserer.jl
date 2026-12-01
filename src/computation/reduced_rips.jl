@@ -56,7 +56,16 @@ _normal_euclidean_coordinates(points) =
     all(p -> all(x -> iszero(x) || abs(x) >= 0x1p-450, p), points)
 
 function _euclidean_h0_forest(::Type{I}, points, level) where {I}
-    return _euclidean_h0_forest(I, points, level, Val(_normal_euclidean_coordinates(points)))
+    normal = _normal_euclidean_coordinates(points)
+    if normal && length(points) >= 16_384
+        dimension = length(first(points))
+        if 6 <= dimension <= 16
+            threshold = isnothing(level) ? _dense_euclidean_radius(points) : level
+            width = Val(isnothing(threshold) ? 0 : dimension ÷ 2)
+            return _blocked_euclidean_h0_forest(I, points, threshold, width)
+        end
+    end
+    return _euclidean_h0_forest(I, points, level, Val(normal))
 end
 
 function _euclidean_h0_forest(::Type{I}, points::Vector{SVector{D,Float64}}, level, normal) where {I,D}

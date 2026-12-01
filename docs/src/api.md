@@ -28,8 +28,11 @@ h0, = ripserer(points4; alg=:reduced_rips, dim_max=0)
 The H₀ path computes a minimum spanning forest with pointwise Float64 distances.
 Large clouds in two to five dimensions can use a dual-tree Borůvka search with
 bounding-box pruning, including when a finite threshold is given. Prim's
-algorithm handles the other dense inputs. In two or three dimensions, the
-remaining cases with finite thresholds use the KD-tree radius search.
+algorithm handles the other dense inputs. From 16,384 points in six to sixteen
+dimensions, Prim can scan in blocks and use coordinate projections as distance
+bounds. A bounded KD-tree search can establish the automatic radius before the
+scan. In two or three dimensions, the remaining cases with finite thresholds
+use the KD-tree radius search.
 The default threshold is the usual Rips radius computed with the same pointwise
 distances. The backend returns birth and death simplices and supports modulus 2
 and `reps=false`.
