@@ -338,18 +338,10 @@
 <circle clip-path="url(#clip411)" cx="1347.32" cy="410.435" r="7.2" fill="#009af9" fill-rule="evenodd" fill-opacity="1" stroke="#000000" stroke-opacity="1" stroke-width="3.2"/>
 <circle clip-path="url(#clip411)" cx="1573.9" cy="1221.37" r="7.2" fill="#009af9" fill-rule="evenodd" fill-opacity="1" stroke="#000000" stroke-opacity="1" stroke-width="3.2"/>
 <circle clip-path="url(#clip411)" cx="1689.76" cy="724.953" r="7.2" fill="#009af9" fill-rule="evenodd" fill-opacity="1" stroke="#000000" stroke-opacity="1" stroke-width="3.2"/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1511.62,968.342 1359.61,1095.19 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1589.83,747.585 1511.62,968.342 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1589.83,747.585 1550.18,576.153 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1550.18,576.153 1477.99,491.72 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1322.5,414.193 1477.99,491.72 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1322.5,414.193 1065.4,430.33 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="915.155,614.291 1065.4,430.33 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="904.912,636.62 915.155,614.291 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="904.912,636.62 934.282,881.947 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="975.449,996.331 934.282,881.947 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1166.27,1142.63 975.449,996.331 "/>
-<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1166.27,1142.63 1359.61,1095.19 "/>
+<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="934.282,881.947 1511.62,968.342 "/>
+<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="934.282,881.947 902.131,802.441 "/>
+<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1322.5,414.193 902.131,802.441 "/>
+<polyline clip-path="url(#clip411)" style="stroke:#e26f46; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1322.5,414.193 1511.62,968.342 "/>
 <path clip-path="url(#clip410)" d="M1724.62 249.895 L2279.25 249.895 L2279.25 94.3749 L1724.62 94.3749  Z" fill="#ffffff" fill-rule="evenodd" fill-opacity="1"/>
 <polyline clip-path="url(#clip410)" style="stroke:#000000; stroke-linecap:round; stroke-linejoin:round; stroke-width:4; stroke-opacity:1; fill:none" points="1724.62,249.895 2279.25,249.895 2279.25,94.3749 1724.62,94.3749 1724.62,249.895 "/>
 <circle clip-path="url(#clip410)" cx="1822.64" cy="146.215" r="18.432" fill="#009af9" fill-rule="evenodd" fill-opacity="1" stroke="#000000" stroke-opacity="1" stroke-width="8.192"/>
