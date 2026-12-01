@@ -380,14 +380,18 @@ function _reduced_rips(::Type{I}, points::Vector{SVector{D,Float64}}, threshold,
         index_overflow_check(Simplex{largest_dim,Float64,I}, Mod{2}, n,
             "reduced Rips simplex indices overflow. Try using a bigger index type.")
     end
+    spatial = if dim_max == 0 && 2 <= D <= 5 && n >= (D == 5 ? 32_768 : 16_384) &&
+            _normal_euclidean_coordinates(points)
+        @prog_println verbose "Searching for a Euclidean minimum spanning forest..."
+        _rips_spatial_forest(I, points, threshold)
+    end
     if n <= 1
         edges, limit = Simplex{1,Float64,I}[], 0.0
+    elseif !isnothing(spatial)
+        edges, limit = spatial
     elseif dim_max == 0 && (isnothing(threshold) || isinf(threshold) || !(D in (2, 3)))
         @prog_println verbose "Finding Euclidean minimum spanning forest..."
-        spatial = if n >= 16_384 && 2 <= D <= 4 && _normal_euclidean_coordinates(points)
-            _rips_spatial_forest(I, points, threshold)
-        end
-        edges, limit = isnothing(spatial) ? _euclidean_h0_forest(I, points, threshold) : spatial
+        edges, limit = _euclidean_h0_forest(I, points, threshold)
     else
         # Clamp searches to a finite upper bound, retaining the requested diagram threshold.
         lower = reduce((a, b) -> min.(a, b), points)

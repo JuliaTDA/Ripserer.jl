@@ -87,9 +87,13 @@ end
     grid = shuffle(rng, [SVector{2,Float64}(x, y) for x in 0:16 for y in 0:15])
     line = [SVector{3,Float64}(x, 0, 0) for x in 1:337]
     cloud = [SVector{4,Float64}(randn(rng, 4)) for _ in 1:513]
+    cloud5 = [SVector{5,Float64}(randn(rng, 5)) for _ in 1:329]
+    # Squared distances of 1 and nextfloat(1) both have grade 1.
+    rounding = [SVector(0.0, 0.0), SVector(1.0, 0.0), SVector(1.0, sqrt(eps()))]
+    append!(rounding, [SVector(Float64(x), 0.0) for x in 9:40])
     grades(edges) = [(index(e), birth(e)) for e in edges]
 
-    for points in (grid, line, cloud)
+    for points in (grid, line, cloud, cloud5, rounding)
         for level in (nothing, 0.0, prevfloat(1.0), 1.0, Inf)
             expected, radius = TDARipserer._euclidean_h0_forest(Int32, points, level)
             actual, limit = TDARipserer._rips_spatial_forest(Int32, points, level, typemax(Int))
@@ -99,6 +103,8 @@ end
         @test TDARipserer._rips_spatial_forest(Int, points, Inf, 0) === nothing
         @test TDARipserer._rips_spatial_forest(Int, points, nothing, 0) === nothing
     end
+    edges, _ = TDARipserer._rips_spatial_forest(Int, rounding, 1.0)
+    @test any(e -> vertices(e) == (3, 1), edges)
 end
 
 @testset "Direct radius graph" begin

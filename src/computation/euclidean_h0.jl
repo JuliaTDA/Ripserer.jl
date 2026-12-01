@@ -39,16 +39,26 @@ end
 @inline function _rips_box_gap(boxes, a, b)
     @inbounds delta = max.(max.(boxes.lower[a] - boxes.upper[b],
                                 boxes.lower[b] - boxes.upper[a]), 0.0)
-    return Core.Intrinsics.sqrt_llvm(sum(abs2, delta))
+    return sum(abs2, delta)
+end
+
+@inline function _rips_point_gap(boxes, point, node)
+    @inbounds delta = max.(max.(boxes.lower[node] - point, point - boxes.upper[node]), 0.0)
+    return sum(abs2, delta)
 end
 
 mutable struct _RipsBoruvkaSearch
     roots::Vector{Int}
     homogeneous::Vector{Int}
     bounds::Vector{Float64}
+    squared::Vector{Float64}
     best::Vector{_ReducedEdge}
     remaining::Int
 end
+
+# A square root that rounds to weight can come from above weight^2.
+# Round an upper bound outward so that pruning keeps every possible tie.
+@inline _rips_squared_upper(weight) = nextfloat(abs2(nextfloat(weight)))
 
 function _rips_boruvka_start!(search, boxes, groups, level)
     @inbounds for i in eachindex(boxes.labels)
@@ -69,7 +79,9 @@ function _rips_boruvka_start!(search, boxes, groups, level)
         left, right = search.homogeneous[2node], search.homogeneous[2node + 1]
         search.homogeneous[node] = left == right ? left : 0
     end
-    fill!(search.bounds, level)
+    upper = _rips_squared_upper(level)
+    fill!(search.bounds, upper)
+    fill!(search.squared, upper)
     fill!(search.best, (level, 0, 0))
     return nothing
 end
@@ -77,27 +89,42 @@ end
 @inline function _rips_leaf_bound(search, positions)
     farthest = 0.0
     @inbounds for i in positions
-        farthest = max(farthest, search.best[search.roots[i]][1])
+        farthest = max(farthest, search.squared[search.roots[i]])
     end
     return farthest
 end
 
-function _rips_leaf_pair!(search, boxes, a, b)
+function _rips_leaf_pair!(search, boxes::_RipsSpatialBoxes{D}, a, b) where {D}
     @inbounds a_range, b_range = boxes.ranges[a], boxes.ranges[b]
-    search.remaining -= length(a_range) * length(b_range)
-    search.remaining >= 0 || return false
+    work = D >= 4 ? length(a_range) : length(a_range) * length(b_range)
+    search.remaining >= work || return false
+    bound = @inbounds search.bounds[b]
     @inbounds for i in a_range
         u, p, component = boxes.labels[i], boxes.points[i], search.roots[i]
+        best, upper = search.best[component], search.squared[component]
+        if D >= 4 && a != b && _rips_point_gap(boxes, p, b) > max(upper, bound)
+            continue
+        end
         for j in (a == b ? i + 1 : first(b_range)):last(b_range)
             other = search.roots[j]
             component == other && continue
+            D >= 4 && (work += 1)
+            squared = sum(abs2, p - boxes.points[j])
+            squared > max(upper, search.squared[other]) && continue
             v = boxes.labels[j]
-            weight = Core.Intrinsics.sqrt_llvm(sum(abs2, p - boxes.points[j]))
-            edge = (weight, -max(u, v), -min(u, v))
-            edge < search.best[component] && (search.best[component] = edge)
-            edge < search.best[other] && (search.best[other] = edge)
+            edge = (Core.Intrinsics.sqrt_llvm(squared), -max(u, v), -min(u, v))
+            if edge < best
+                best, upper = edge, _rips_squared_upper(edge[1])
+            end
+            if edge < search.best[other]
+                search.best[other] = edge
+                search.squared[other] = _rips_squared_upper(edge[1])
+            end
         end
+        search.best[component], search.squared[component] = best, upper
     end
+    search.remaining -= work
+    search.remaining >= 0 || return false
     @inbounds search.bounds[a] = _rips_leaf_bound(search, a_range)
     a == b || (@inbounds search.bounds[b] = _rips_leaf_bound(search, b_range))
     return true
@@ -196,17 +223,21 @@ function _rips_spatial_radius(search, boxes)
     return radius
 end
 
-function _rips_spatial_budget(n)
+function _rips_spatial_budget(n, dimension)
     # Near the dispatch threshold, the quadratic term alone can stop the
     # spatial search even when it is already cheaper than a Prim scan.
-    return max(1 << 18, Int(min(widemul(n, max(512, n ÷ 64)), typemax(Int))))
+    divisor = dimension == 5 ? 32 : 64
+    return max(1 << 18, Int(min(widemul(n, max(512, n ÷ divisor)), typemax(Int))))
 end
 
-function _rips_spatial_forest(::Type{I}, points, threshold, budget=_rips_spatial_budget(length(points))) where {I}
+function _rips_spatial_forest(
+    ::Type{I}, points::Vector{SVector{D,Float64}}, threshold,
+    budget=_rips_spatial_budget(length(points), D)
+) where {I,D}
     n = length(points)
     boxes = _RipsSpatialBoxes(points)
     nodes = length(boxes.lower)
-    search = _RipsBoruvkaSearch(zeros(Int, n), zeros(Int, nodes), zeros(nodes),
+    search = _RipsBoruvkaSearch(zeros(Int, n), zeros(Int, nodes), zeros(nodes), zeros(n),
         Vector{_ReducedEdge}(undef, n), budget)
     level = isnothing(threshold) ? _rips_spatial_radius(search, boxes) : threshold
     isnothing(level) && return nothing
