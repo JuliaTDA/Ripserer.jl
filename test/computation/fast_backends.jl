@@ -902,6 +902,23 @@ end
     end
 end
 
+@testset "Byte forest contact counting preserves ties and switches queues" begin
+    keys = PH._cubical_packed_keys(Cubical(reshape(UInt8[0, 255], 2, 1, 1)))
+    cells = 1 << 18
+    scratch = PH._cubical_forest_scratch(keys, cells)
+    full = [(UInt8(255), UInt32(1)), (UInt8(2), UInt32(2)), (UInt8(0), UInt32(3)),
+            (UInt8(2), UInt32(4)), (UInt8(255), UInt32(5))]
+    for descending in (true, false), roots in (0, cells ÷ 2, 0), candidates in (full, full[1:3], empty(full))
+        groups = PH._cubical_sparse_groups(keys, Val(descending), scratch, roots, cells) do visit
+            for (grade, code) in candidates
+                visit(grade, code)
+            end
+        end
+        order = sortperm(first.(candidates); rev=descending)
+        @test collect(Iterators.flatten(groups)) == last.(candidates[order])
+    end
+end
+
 @testset "Reuse ranked cubemap storage for H₁" begin
     rng = MersenneTwister(48132)
     for (T, shape) in ((Float32, (13, 11, 9)), (Float64, (9, 12, 14)))

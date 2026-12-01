@@ -352,6 +352,18 @@ function _cubical_candidate_groups(
 end
 
 function _cubical_sparse_groups(scan, keys, order::Val{Descending}, scratch, roots, cells) where {Descending}
+    if keys isa _CubicalPackedKeys && scratch isa _CubicalByteForestScratch
+        # A mostly contracted forest can scan its contacts twice at low
+        # cost. Keep the single-scan buckets for less contracted forests.
+        if roots <= cells ÷ 64
+            empty!(scratch.groups)
+            return _cubical_counted_byte_groups(scan, keys, order, scratch)
+        end
+        isempty(scratch.codes) || (scratch.codes = UInt32[])
+        if isempty(scratch.groups)
+            scratch.groups = [UInt32[] for _ in 1:_cubical_level_count(keys)]
+        end
+    end
     # Few local roots often leave few contacts. Above 24 MiB of forest
     # parents, use the existing buckets to avoid the extra sort and storage.
     keys isa _CubicalRankKeys{true} && roots <= max(32, cells ÷ 2048) ||
@@ -863,20 +875,55 @@ struct _CubicalForestScratch
     groups::Vector{Vector{UInt32}}
 end
 
-_cubical_forest_scratch(keys::_CubicalPackedKeys) =
-    _CubicalForestScratch(Int32[], [UInt32[] for _ in 1:_cubical_level_count(keys)])
+mutable struct _CubicalByteForestScratch
+    parent::Vector{Int32}
+    groups::Vector{Vector{UInt32}}
+    codes::Vector{UInt32}
+end
 
-_cubical_forest_scratch(::_CubicalRankKeys) =
+function _cubical_forest_scratch(keys::_CubicalPackedKeys, cells::Int=0)
+    if cells >= (1 << 18)
+        return _CubicalByteForestScratch(Int32[], Vector{UInt32}[], UInt32[])
+    end
+    return _CubicalForestScratch(Int32[], [UInt32[] for _ in 1:_cubical_level_count(keys)])
+end
+
+_cubical_forest_scratch(::_CubicalRankKeys, ::Int=0) =
     _CubicalForestScratch(Int32[], Vector{UInt32}[])
 
 _cubical_forest_parents(n, ::Nothing) = collect(Int32(1):Int32(n))
 
-function _cubical_forest_parents(n, scratch::_CubicalForestScratch)
+function _cubical_forest_parents(n, scratch::Union{_CubicalForestScratch,_CubicalByteForestScratch})
     parent = resize!(scratch.parent, n)
     @inbounds @simd for i in 1:n
         parent[i] = Int32(i)
     end
     return parent
+end
+
+function _cubical_counted_byte_groups(
+    scan::F, keys::_CubicalPackedKeys, ::Val{Descending}, scratch::_CubicalByteForestScratch
+) where {F,Descending}
+    # The parents stay fixed during both scans. Visiting the same contacts
+    # again preserves tie order while avoiding growth of 256 separate queues.
+    positions = _cubical_positions(keys)
+    scan() do grade, code
+        @inbounds positions[Int(_cubical_grade_key(keys, grade)) + 1] += 1
+    end
+    order = Descending ? (length(positions):-1:1) : eachindex(positions)
+    count = _cubical_bucket_starts!(positions, order)
+    if length(scratch.codes) < count
+        scratch.codes = Vector{UInt32}(undef, count)
+    end
+    codes = resize!(scratch.codes, count)
+    scan() do grade, code
+        @inbounds begin
+            slot = Int(_cubical_grade_key(keys, grade)) + 1
+            codes[positions[slot]] = code
+            positions[slot] += 1
+        end
+    end
+    return (codes,)
 end
 
 function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, parallel,
@@ -885,7 +932,7 @@ function _cubical_forests!(f::Cubical{3}, cutoff, dual_cutoff, primal, dual, par
     intervals0, intervals2 = buffers
     # The serial forests can reuse parent storage within the call.
     scratch = !parallel && keys isa Union{_CubicalPackedKeys,_CubicalRankKeys{true}} ?
-              _cubical_forest_scratch(keys) : nothing
+              _cubical_forest_scratch(keys, length(f.data)) : nothing
     h0() = isnothing(keys) ? _cubical_h0(f, cutoff, primal) :
            _cubical_h0_linear(f, cutoff, primal, keys, levels, intervals0, scratch)
     h2() = isnothing(keys) ? _cubical_dual(f, dual_cutoff, dual) :
