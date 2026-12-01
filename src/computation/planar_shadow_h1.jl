@@ -290,6 +290,7 @@ end
 
 # Test on unperturbed sites at the end of each tied grade. A row sorted by
 # original distance suffices: first_true removes all occurrences of a tested grade.
+# The section queries use closed disks, and the shifted grid lines miss every site.
 function _planar_original_face(points, walk)
     nodes = _PlanarOrder.compact_sorted!(sort(walk; alg=Base.Sort.MergeSort))
     active = maximum(

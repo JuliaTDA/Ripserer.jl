@@ -96,7 +96,13 @@ convex or general route.
 
 Run `julia --project benchmark/planar_rips_h1.jl` from the repository root to
 compare timings and allocated bytes. The script checks exact squared barcodes
-against ordinary Rips reduction.
+against ordinary Rips reduction. The sample in `benchmark/planar_rips_h1.csv`
+uses Julia 1.12.5 on a single thread of an Intel Core i9-13980HX. Across six
+clouds it matched 312 positive bars, counting each cloud once. Automatic
+dispatch reduced the 64-site grid from 1.20 to 0.63 ms and 0.79 to 0.74 MiB.
+For the 256-site grid it reduced 35.07 to 2.90 ms and 11.91 to 3.47 MiB. The
+explicit `:real` path was slower than the default on the measured contours
+and irregular clouds.
 
 ## Planar edge events
 
