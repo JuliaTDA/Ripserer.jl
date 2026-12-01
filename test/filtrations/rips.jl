@@ -83,6 +83,38 @@ end
     @test dist == orig_dist
 end
 
+@testset "Dense Euclidean distance ownership and automatic radius" begin
+    for T in (Float32, Float64)
+        points = [T[cospi(i / 13), sinpi(i / 13)] for i in 0:15]
+        grades = distances(points)
+        for limit in (nothing, T(0.75)), sparse in (true, false)
+            expected = Rips{Int32}(grades; threshold=limit, sparse)
+            actual = Rips{Int32}(points; threshold=limit, sparse)
+            @test actual.adj == expected.adj
+            @test actual.threshold === expected.threshold
+        end
+        retained = Rips(points)
+        points[1][1] = T(-4)
+        @test retained.adj == grades
+    end
+
+    n = 4097
+    grades = fill(3.0f0, n, n)
+    for i in 1:n
+        grades[i, i] = -0.0f0
+    end
+    grades[1, n] = grades[n, 1] = Inf32
+    filtration = Rips(grades)
+    @test filtration.adj == grades
+    @test filtration.adj !== grades
+    @test signbit(filtration.adj[n, n])
+    @test filtration.threshold === 3.0f0
+    grades[n, 1] = grades[1, n] = 0.0f0
+    grades[3, 2] = 4.0f0
+    @test filtration.adj[n, 1] === Inf32
+    @test_throws ArgumentError("zero edges in input matrix") Rips(grades)
+end
+
 @testset "Warns with duplicate points" begin
     pts = [(1, 0), (1, 1), (0, 1), (0, 0), (0, 0)]
     @test @capture_err(Rips(pts)) ≠ ""

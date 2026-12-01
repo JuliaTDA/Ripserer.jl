@@ -256,6 +256,21 @@ function _checked_rips_threshold(dists::AbstractMatrix{T}, threshold) where {T}
     return isnothing(threshold) ? radius(dists) : T(threshold)
 end
 
+function _copy_rips_with_radius(dists::Matrix{T}, n) where {T}
+    adj = similar(dists)
+    level = T(Inf)
+    @inbounds for j in 1:n
+        largest = zero(T)
+        @simd for i in 1:n
+            weight = dists[i, j]
+            adj[i, j] = weight
+            largest = max(largest, abs(weight))
+        end
+        level = min(level, largest)
+    end
+    return adj, level
+end
+
 """
     Rips{I, T} <: AbstractRipsFiltration{I, T}
 
@@ -317,6 +332,15 @@ end
 function Rips{I}(
     dists::AbstractMatrix{T}; threshold=nothing, sparse=false, verbose=false
 ) where {I,T}
+    if isnothing(threshold) && sparse === false && (T === Float32 || T === Float64) &&
+            dists isa Matrix && size(dists, 1) >= 4096
+        n = LinearAlgebra.checksquare(dists)
+        if all(i -> @inbounds(iszero(dists[i, i])), 1:n)
+            _check_distance_matrix(dists)
+            adj, level = _copy_rips_with_radius(dists, n)
+            return Rips{I,T,typeof(adj)}(adj, level)
+        end
+    end
     thresh = _checked_rips_threshold(dists, threshold)
     if sparse
         adj = SparseArrays.sparse(dists)
@@ -361,11 +385,27 @@ function Rips{I}(
                 end
             end
         end
-        return Rips{I}(pairwise(metric, X; dims=2); threshold,
+        return _owned_euclidean_rips(I, X, metric; threshold,
+            sparse=sparse || radius_graph === true, kwargs...)
+    end
+    if metric isa Euclidean
+        return _owned_euclidean_rips(I, to_matrix(points), metric; threshold,
             sparse=sparse || radius_graph === true, kwargs...)
     end
     return Rips{I}(distances(points, metric); threshold,
         sparse=sparse || radius_graph === true, kwargs...)
+end
+
+function _owned_euclidean_rips(
+    ::Type{I}, X::Matrix{T}, metric::Euclidean; threshold, sparse, verbose=false
+) where {I,T}
+    dists = pairwise(metric, X; dims=2)
+    if sparse || (T !== Float32 && T !== Float64)
+        return Rips{I}(dists; threshold, sparse, verbose)
+    end
+    # The Euclidean pairwise method allocates its dense output.
+    level = _checked_rips_threshold(dists, threshold)
+    return Rips{I,eltype(dists),typeof(dists)}(dists, level)
 end
 
 function _sparse_radius_sample(tree, X, radius)
