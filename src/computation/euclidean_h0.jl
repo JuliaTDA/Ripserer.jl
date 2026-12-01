@@ -197,7 +197,9 @@ function _rips_spatial_radius(search, boxes)
 end
 
 function _rips_spatial_budget(n)
-    return max(1 << 18, Int(min(widemul(n, n ÷ 64), typemax(Int))))
+    # Near the dispatch threshold, the quadratic term alone can stop the
+    # spatial search even when it is already cheaper than a Prim scan.
+    return max(1 << 18, Int(min(widemul(n, max(512, n ÷ 64)), typemax(Int))))
 end
 
 function _rips_spatial_forest(::Type{I}, points, threshold, budget=_rips_spatial_budget(length(points))) where {I}
