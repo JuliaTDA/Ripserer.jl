@@ -65,6 +65,7 @@ export Mod,
     remove_simplex!,
     remove_observations!,
     vineyard_diagrams,
+    planar_rips_h1,
     ripserer,
     reconstruct_cycle,
     Partition,
@@ -97,6 +98,12 @@ include("filtrations/edgecollapse.jl")
 include("filtrations/witness.jl")
 include("computation/rips.jl")
 include("computation/reduced_rips.jl")
+include("computation/planar_rips_h1.jl")
+include("computation/planar_order_index.jl")
+include("computation/planar_radius_queries.jl")
+include("computation/planar_marked_triangles.jl")
+include("computation/planar_shadow_h1.jl")
+include("computation/planar_convex_h1.jl")
 include("computation/euclidean_h0.jl")
 include("computation/dense_h0.jl")
 include("computation/binary_algebra.jl")

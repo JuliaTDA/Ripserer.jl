@@ -1,5 +1,7 @@
 # Unreleased
 
+* Add `planar_rips_h1` for exact planar barcodes from coordinates, with a fast
+  path for convex clouds and measured square grids.
 * Prune simplices, observations, and their cofaces from a Vineyard with SiRUP.
   Read current representative cycles from the updated factorization.
 

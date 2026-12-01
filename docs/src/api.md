@@ -43,6 +43,81 @@ directly from the coordinates. This also supports higher degrees and
 representatives. See [the benchmark script](https://github.com/JuliaTDA/Ripserer.jl/blob/master/benchmark/reduced_rips.jl)
 for a comparison with the existing Rips paths.
 
+## Planar H₁ from coordinates
+
+```@docs
+planar_rips_h1
+```
+
+```julia
+points = [(0, 0), (10, 0), (10, 11), (0, 9)]
+planar_rips_h1(points; squared=true)  # [(121//1, 181//1)]
+```
+
+The returned pair describes a loop born at distance 11 and dying at √181. Use the
+default output for plotting and the squared option for exact endpoint comparisons.
+On strictly convex clouds the method checks whether chord lengths are nondecreasing
+along both half-circuits from every site. When this holds it recovers the entire
+diagram using O(n log n) exact operations and O(n) storage, including recognition.
+
+For the remaining inputs with distinct edge lengths it uses the faces of the
+relative-neighborhood graph.
+The code sorts all interpoint distances in O(n² log n) comparisons and uses O(n²)
+global storage. For a face with h incident sites the local calculation takes O(h³)
+geometric comparisons and at most O(h³) binary additions on O(h)-bit vectors.
+Quadrilateral faces have a direct diagonal formula. Equal distances use the existing
+cohomology reducer on integer distance ranks for simultaneous simplex insertions.
+Arbitrary-precision arithmetic costs depend on the input numbers' bit lengths.
+
+For the general implicit-distance backend, select it explicitly:
+
+```julia
+planar_rips_h1(points; backend=:subquadratic, squared=true)
+```
+
+This mode builds the relative-neighborhood graph using blocks of radial distance
+orders and empty-lune queries. On large faces it tests the Rips shadow on grid lines
+and searches implicit distance rows for the first filling grade. It handles tied
+distances by a small exact perturbation of the integer lattice and maps the resulting
+intervals back to the original grades. It also handles walks that traverse a bridge
+twice. The global distance matrix is unnecessary.
+
+For n distinct sites the general bound after exact lattice normalization is
+O(n^(2−1/384) log^15(2+n)) arithmetic and comparison operations. Rational bit
+complexity and Julia wall time depend on coordinate representation. The large
+constants in the geometric construction make `backend=:auto` the practical default.
+
+To compute face filling and pair events at the original, simultaneous distance grades:
+
+```julia
+planar_rips_h1(points; backend=:real, squared=true)
+```
+
+This backend uses the same exact lattice refinement to choose the
+relative-neighborhood graph and trace its face boundaries. It uses the unperturbed
+coordinates for the face tests, with closed cutoffs and a search over original
+distance grades. A bounded-size graph scan uses the lattice coordinates and
+compares perturbation coefficients to break ties. It accepts the same integer,
+rational, and floating-point inputs, including collinear and cocircular sites.
+
+The original-grade path reuses the block and grid-shadow queries above, within
+the same arithmetic-operation bound after lattice normalization. The stronger
+O(n^(15/8) log²(2+n)) exact-real bound uses different circle-cutting and
+nearest-neighbor algorithms. The practical default selects `:real` for complete
+axis-aligned square grids with side lengths of 8 through 16 sites when normalized
+coordinates fit the bounded integer lattice. Other inputs follow the existing
+convex or general route.
+
+Run `julia --project benchmark/planar_rips_h1.jl` from the repository root to
+compare timings and allocated bytes. The script checks exact squared barcodes
+against ordinary Rips reduction. The sample in `benchmark/planar_rips_h1.csv`
+uses Julia 1.12.5 on a single thread of an Intel Core i9-13980HX. Across six
+clouds it matched 312 positive bars, counting each cloud once. Automatic
+dispatch reduced the 64-site grid from 1.20 to 0.63 ms and 0.79 to 0.74 MiB.
+For the 256-site grid it reduced 35.07 to 2.90 ms and 11.91 to 3.47 MiB. The
+explicit `:real` path was slower than the default on the measured contours
+and irregular clouds.
+
 ## Filtrations
 
 ```@docs
