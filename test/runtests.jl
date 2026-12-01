@@ -49,6 +49,9 @@ end
     include("computation/planar_wedge_type.jl")
     include("computation/planar_small_wedge_type.jl")
 end
+@safetestset "concentric planar wedges and homology" begin
+    include("computation/planar_concentric.jl")
+end
 @safetestset "marked planar wedge types" begin
     include("computation/planar_marked_wedge_type.jl")
 end

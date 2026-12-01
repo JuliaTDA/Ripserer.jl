@@ -140,6 +140,8 @@ filled.decomposition  # (two_spheres=0, three_spheres=0, moore_orders=BigInt[])
 planar_wedge_type
 planar_small_wedge_type
 planar_marked_wedge_type
+planar_concentric_wedge_type
+planar_concentric_homology
 ```
 
 ```julia
@@ -155,6 +157,17 @@ c = only(planar_wedge_type(hexagon; squared_cutoff=324,
 
 c = only(planar_marked_wedge_type(hexagon; squared_cutoff=324))
 only(c.decomposition.marked_spheres).opposite_pairs  # ((1, 4), (2, 5), (3, 6))
+```
+
+For a cloud on concentric circles, use the exact center and either cutoff
+convention. The radial-gap certificate also lets you compute higher integral
+homology using only the innermost layer.
+
+```julia
+inner = [(5, 0), (3, 4), (-3, 4), (-5, 0), (-3, -4), (3, -4)]
+points = vcat(inner, [(9, 0), (0, 9), (15, 0)])
+planar_concentric_wedge_type(points; squared_cutoff=99).criterion  # :radial_gap
+planar_concentric_homology(points; squared_cutoff=99, degree=2)    # ℤ
 ```
 
 ## Paths between cliques on horizontal rows
