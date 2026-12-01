@@ -50,11 +50,13 @@ end
     return Core.Intrinsics.sqrt_llvm(sum(abs2, p - q))
 end
 
+# In this range, distinct binary64 coordinates differ by at least 2^-502.
+# Only smaller coordinates can need the underflow-safe point distance.
+_normal_euclidean_coordinates(points) =
+    all(p -> all(x -> iszero(x) || abs(x) >= 0x1p-450, p), points)
+
 function _euclidean_h0_forest(::Type{I}, points, level) where {I}
-    # In this range, distinct binary64 coordinates differ by at least 2^-502.
-    # Only smaller coordinates can need the underflow-safe point distance.
-    normal = all(p -> all(x -> iszero(x) || abs(x) >= 0x1p-450, p), points)
-    return _euclidean_h0_forest(I, points, level, Val(normal))
+    return _euclidean_h0_forest(I, points, level, Val(_normal_euclidean_coordinates(points)))
 end
 
 function _euclidean_h0_forest(::Type{I}, points::Vector{SVector{D,Float64}}, level, normal) where {I,D}
@@ -382,7 +384,10 @@ function _reduced_rips(::Type{I}, points::Vector{SVector{D,Float64}}, threshold,
         edges, limit = Simplex{1,Float64,I}[], 0.0
     elseif dim_max == 0 && (isnothing(threshold) || isinf(threshold) || !(D in (2, 3)))
         @prog_println verbose "Finding Euclidean minimum spanning forest..."
-        edges, limit = _euclidean_h0_forest(I, points, threshold)
+        spatial = if n >= 16_384 && 2 <= D <= 4 && _normal_euclidean_coordinates(points)
+            _rips_spatial_forest(I, points, threshold)
+        end
+        edges, limit = isnothing(spatial) ? _euclidean_h0_forest(I, points, threshold) : spatial
     else
         # Clamp searches to a finite upper bound, retaining the requested diagram threshold.
         lower = reduce((a, b) -> min.(a, b), points)

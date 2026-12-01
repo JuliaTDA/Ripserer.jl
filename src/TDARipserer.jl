@@ -18,7 +18,7 @@ using Distances
 using IterTools
 using Graphs
 using MiniQhull
-using NearestNeighbors: KDTree, inrange!, knn, nn
+using NearestNeighbors: KDTree, get_leaf_range, inrange!, knn, nn
 using TDAPersistenceDiagrams
 using ProgressMeter
 using RecipesBase
@@ -93,6 +93,7 @@ include("filtrations/edgecollapse.jl")
 include("filtrations/witness.jl")
 include("computation/rips.jl")
 include("computation/reduced_rips.jl")
+include("computation/euclidean_h0.jl")
 include("computation/binary_algebra.jl")
 include("computation/zigzag.jl")
 include("computation/zigzag_batch.jl")

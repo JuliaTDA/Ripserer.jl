@@ -1,4 +1,4 @@
-using TDARipserer, Test, Random, Distances, SparseArrays
+using TDARipserer, Test, Random, Distances, SparseArrays, StaticArrays
 
 endpoints(diagrams) = [sort!([(birth(i), death(i)) for i in d]) for d in diagrams]
 
@@ -80,6 +80,25 @@ end
         @test threshold(actual) === threshold(expected)
     end
     @test_throws ArgumentError ripserer([ntuple(_ -> 0.0, 17)]; alg=:reduced_rips, dim_max=0)
+end
+
+@testset "Spatial Euclidean H₀ forest" begin
+    rng = MersenneTwister(309422)
+    grid = shuffle(rng, [SVector{2,Float64}(x, y) for x in 0:16 for y in 0:15])
+    line = [SVector{3,Float64}(x, 0, 0) for x in 1:337]
+    cloud = [SVector{4,Float64}(randn(rng, 4)) for _ in 1:513]
+    grades(edges) = [(index(e), birth(e)) for e in edges]
+
+    for points in (grid, line, cloud)
+        for level in (nothing, 0.0, prevfloat(1.0), 1.0, Inf)
+            expected, radius = TDARipserer._euclidean_h0_forest(Int32, points, level)
+            actual, limit = TDARipserer._rips_spatial_forest(Int32, points, level, typemax(Int))
+            @test grades(actual) == grades(expected)
+            @test limit === radius
+        end
+        @test TDARipserer._rips_spatial_forest(Int, points, Inf, 0) === nothing
+        @test TDARipserer._rips_spatial_forest(Int, points, nothing, 0) === nothing
+    end
 end
 
 @testset "Direct radius graph" begin
