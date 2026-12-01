@@ -65,39 +65,55 @@ function _euclidean_h0_forest(::Type{I}, points::Vector{SVector{D,Float64}}, lev
     infinity = reinterpret(UInt64, Inf)
     grades = fill(infinity, n)
     parents = zeros(Int, n)
+    labels = collect(1:n)
+    eccentricities = compute_radius ? zeros(UInt64, n) : UInt64[]
     radius = infinity
+    slot = n
     u = n
     @inbounds for step in 1:(compute_radius ? n : n - 1)
-        parents[u] = -1
+        last = n - step + 1
+        farthest = compute_radius ? eccentricities[slot] : zero(UInt64)
+        # Remove the selected point from the active prefix. Keep the original
+        # point indices for the filtration and the simplex order.
+        for coordinate in coords
+            coordinate[slot] = coordinate[last]
+        end
+        grades[slot] = grades[last]
+        parents[slot] = parents[last]
+        labels[slot] = labels[last]
+        compute_radius && (eccentricities[slot] = eccentricities[last])
         p = points[u]
-        nearest, farthest = infinity, zero(UInt64)
-        @simd for v in 1:n
+        nearest = infinity
+        @simd for i in 1:(last - 1)
             # Nonnegative float bits preserve the order of the rounded distances.
-            weight = reinterpret(UInt64, _euclidean_row_distance(coords, p, v, normal))
-            compute_radius && (farthest = max(farthest, weight))
-            previous, parent = grades[v], parents[v]
+            weight = reinterpret(UInt64, _euclidean_row_distance(coords, p, i, normal))
+            if compute_radius
+                # Save this distance for both endpoints' eccentricities.
+                farthest = max(farthest, weight)
+                eccentricities[i] = max(eccentricities[i], weight)
+            end
+            previous, parent = grades[i], parents[i]
             # At equal grades a larger parent gives the larger simplex index.
-            update = (parent >= 0) & ((weight < previous) | ((weight == previous) & (u > parent)))
+            update = (weight < previous) | ((weight == previous) & (u > parent))
             grade = ifelse(update, weight, previous)
-            grades[v] = grade
-            parents[v] = ifelse(update, u, parent)
-            nearest = min(nearest, ifelse(parent < 0, infinity, grade))
+            grades[i] = grade
+            parents[i] = ifelse(update, u, parent)
+            nearest = min(nearest, grade)
         end
         compute_radius && (radius = min(radius, farthest))
         step == n && break
 
-        next_vertex = high = low = 0
-        for v in 1:n
-            parent = parents[v]
-            if parent > 0 && grades[v] == nearest
-                a, b = minmax(v, parent)
+        high = low = 0
+        for i in 1:(last - 1)
+            if grades[i] == nearest
+                a, b = minmax(labels[i], parents[i])
                 if (b, a) > (high, low)
-                    low, high, next_vertex = a, b, v
+                    low, high, slot = a, b, i
                 end
             end
         end
         forest[step] = Simplex{1}(I.((high, low)), reinterpret(Float64, nearest))
-        u = next_vertex
+        u = labels[slot]
     end
     limit = compute_radius ? reinterpret(Float64, radius) : level
     # The canonical tree restricted to the threshold is the canonical forest.
