@@ -1358,12 +1358,13 @@ function _try_ranked_alpha_h1!(
 end
 
 function _remaining_alpha_columns(incidence, pivots)
-    (; cofaces, order) = incidence
+    cofaces, order = incidence.cofaces, incidence.order
     return [cofaces[order[rank]] for rank in reverse(eachindex(order)) if iszero(pivots[rank])]
 end
 
 function _reduce_ranked_alpha_columns(filtration, columns, incidence, cutoff)
-    (; cofaces, order, offsets, rows) = incidence
+    cofaces, order = incidence.cofaces, incidence.order
+    offsets, rows = incidence.offsets, incidence.rows
     pivots = zeros(Int32, length(order))
     tree = _CubicalPivotTree(length(order), Val(false))
     tails = UInt32[]
@@ -1458,19 +1459,22 @@ end
     return cell
 end
 
-@inline function _alpha_facet_ids(vertices::NTuple{N,I}) where {N,I}
-    if N >= 5
+@inline _alpha_facet_ids(::Tuple{}) = ()
+
+@inline function _alpha_facet_ids(vertices::Tuple{I,Vararg{I}}) where {I}
+    n = length(vertices)
+    if n >= 5
         terms = _alpha_facet_terms(Base.tail(vertices))
         rank = one(I) + +(terms...)
         return _alpha_adjacent_facet_ids(vertices, terms, rank)
     end
-    return ntuple(i -> index(TupleTools.deleteat(vertices, i)), Val(N))
+    return ntuple(i -> index(TupleTools.deleteat(vertices, i)), Val(n))
 end
 
 @inline _alpha_facet_terms(::Tuple{}) = ()
 
-@inline function _alpha_facet_terms(vertices::NTuple{N,I}) where {N,I}
-    term = _binomial(first(vertices) - one(I), Val(N))
+@inline function _alpha_facet_terms(vertices::Tuple{I,Vararg{I}}) where {I}
+    term = _binomial(first(vertices) - one(I), Val(length(vertices)))
     return (term, _alpha_facet_terms(Base.tail(vertices))...)
 end
 

@@ -6,36 +6,41 @@ on:
       - master
     tags: '*'
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Nightly can fail in upstream dependencies before the tests start.
+    continue-on-error: ${{ matrix.julia-version == 'nightly' }}
     strategy:
+      fail-fast: false
       matrix:
         julia-version: ['1', '1.6', 'nightly']
     name: ${{ matrix.julia-version }}
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@latest
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.julia-version }}
       - name: Develop the unregistered diagram fork
         run: julia --project=. -e 'using Pkg; Pkg.develop(PackageSpec(url="https://github.com/JuliaTDA/PersistenceDiagrams.jl")); Pkg.instantiate()'
-      - uses: julia-actions/julia-buildpkg@latest
-      - uses: julia-actions/julia-runtest@latest
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
       - uses: julia-actions/julia-processcoverage@v1
-      - uses: coverallsapp/github-action@v1.1.2
+        if: matrix.julia-version == '1'
+      - uses: coverallsapp/github-action@v2
+        if: matrix.julia-version == '1'
+        continue-on-error: true
         with:
-          github-token: ${{ secrets.github_token }}
-          path-to-lcov: ./lcov.info
-        if: ${{ matrix.julia-version == '1' }}
+          file: lcov.info
 
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@latest
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
       - name: Develop the unregistered diagram fork
         run: julia --project=. -e 'using Pkg; Pkg.develop(PackageSpec(url="https://github.com/JuliaTDA/PersistenceDiagrams.jl")); Pkg.instantiate()'
-      - uses: julia-actions/julia-buildpkg@latest
-      - uses: julia-actions/julia-runtest@latest
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
