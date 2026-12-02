@@ -5,6 +5,7 @@ using SparseArrays
 using Test
 
 const PH = TDARipserer
+const TestRNG = isdefined(Random, :Xoshiro) ? Random.Xoshiro : MersenneTwister
 _signature(diagrams) = [sort!([(birth(b), death(b)) for b in d]) for d in diagrams]
 
 @testset "Edge collapse with short thresholds and vertex grades" begin
@@ -54,7 +55,7 @@ end
 end
 
 @testset "Paired radius queries preserve the ordered sparse graph" begin
-    rng = Random.Xoshiro(8157)
+    rng = TestRNG(8157)
     for T in (Float32, Float64), dim in (2, 3)
         side = dim == 2 ? 32 : 11
         points = [ntuple(k -> T(cell[k]), dim) for cell in CartesianIndices(ntuple(_ -> side, dim))][:]
@@ -76,7 +77,7 @@ end
 end
 
 @testset "Tight bounds preserve radius graphs in higher dimensions" begin
-    rng = Random.Xoshiro(4365)
+    rng = TestRNG(4365)
     metric = Euclidean(1e-12)
     for T in (Float32, Float64), dim in (5, 8, 12, 16)
         points = [ntuple(_ -> T(1000) + rand(rng, T), dim) for _ in 1:2048]
@@ -1928,7 +1929,7 @@ end
 end
 
 @testset "Adaptive backward collapse preserves exact barcodes" begin
-    rng = Xoshiro(73619)
+    rng = TestRNG(73619)
     cloud = randn(rng, 4, 144)
     cloud ./= sqrt.(sum(abs2, cloud; dims=1))
     D = Float32.(sqrt.(sum(abs2, reshape(cloud, 4, 144, 1) .- reshape(cloud, 4, 1, 144); dims=1))[1, :, :])

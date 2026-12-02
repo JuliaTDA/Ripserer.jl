@@ -199,8 +199,8 @@ end
     mask = Base.llvmcall("""
         %src = inttoptr i64 %0 to <8 x float>*
         %weights = load <8 x float>, <8 x float>* %src, align 4
-        %scalar = insertelement <8 x float> poison, float %1, i32 0
-        %cutoff = shufflevector <8 x float> %scalar, <8 x float> poison, <8 x i32> zeroinitializer
+        %scalar = insertelement <8 x float> zeroinitializer, float %1, i32 0
+        %cutoff = shufflevector <8 x float> %scalar, <8 x float> zeroinitializer, <8 x i32> zeroinitializer
         %nonzero = fcmp une <8 x float> %weights, zeroinitializer
         %within = fcmp ule <8 x float> %weights, %cutoff
         %keep = and <8 x i1> %nonzero, %within
