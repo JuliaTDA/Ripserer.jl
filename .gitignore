@@ -15,3 +15,6 @@ profile/
 # Built docs
 docs/build/
 docs/src/generated/
+
+# VitePress dependencies
+docs/node_modules/

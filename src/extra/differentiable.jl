@@ -102,7 +102,7 @@ end
 
 Return an n_bars×2 matrix of finite diagram **births and deaths**, differentiable
 with respect to point coordinates or dense distance filtration values. Supports
-the precisely defined Rips subset in [`persistence_pairing`](@ref). Pairing changes
+the precisely defined Rips subset documented by `persistence_pairing`. Pairing changes
 and ties are nonsmooth; away from them the gradient is the critical-edge derivative.
 Empty diagrams return a 0×2 matrix and have zero loss/gradient.
 

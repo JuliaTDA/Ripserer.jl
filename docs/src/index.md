@@ -1,4 +1,11 @@
-# TDARipserer.jl
+```@raw html
+---
+layout: home
+title: "TDARipserer.jl"
+description: "Compute persistent homology for point clouds, images and volumes. Follow components, loops and cavities as a filtration grows."
+landing: {"heading": "Track topology across scales", "summary": "Compute persistent homology for point clouds, images and volumes. Follow components, loops and cavities as a filtration grows.", "actions": [{"text": "Start the guide", "link": "/generated/basics.html"}, {"text": "API reference", "link": "/api.html"}], "figure": {"text": "How long does the ring last?", "link": "/generated/m87.html", "alt": "The EHT image of M87* and three thresholded views of its ring."}, "guides": [{"text": "Differentiable persistence", "link": "/differentiable.html", "detail": "Use the optional differentiable persistence interface."}, {"text": "Cubical complexes", "link": "/generated/cubical.html", "detail": "Compute persistence for grid-based image and volume data."}, {"text": "Witness and dynamic persistence", "link": "/dynamic.html", "detail": "Build landmark complexes and follow changing filtrations."}]}
+---
+```
 
 Compute persistent homology for point clouds, images, and volumes in Julia.
 Persistent homology tracks when components, loops, and cavities appear and
@@ -6,7 +13,6 @@ disappear as a filtration grows. For an image, the filtration can sweep
 through brightness values. For a point cloud, it can grow a distance
 threshold.
 
-[![EHT image and three brightness thresholds showing the M87* ring open, closed, and filled](assets/m87-thresholds.png)](generated/m87.md)
 
 **[How long does the ring last?](generated/m87.md)** Trace a loop on the image
 of M87* to its persistent homology interval. Image by the

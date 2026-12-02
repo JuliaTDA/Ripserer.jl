@@ -86,3 +86,7 @@ The original MIT copyright and license are retained in [LICENSE](LICENSE),
 with an additional copyright notice for JuliaTDA contributions. For the
 underlying Ripserer algorithms, retain the upstream citations in
 [CITATION.bib](CITATION.bib); those publications describe upstream work.
+
+
+When publishing the first tagged VitePress build, migrate the old GitHub Pages
+version symlinks using the [deployment guide](https://luxdl.github.io/DocumenterVitepress.jl/stable/manual/get_started#_5-update-your-deployment).
