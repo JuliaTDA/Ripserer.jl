@@ -88,6 +88,12 @@ diagram, and the last is the (`dim_max`)-dimensional diagram.
     Requires a nonnegative cutoff and no representatives in H₂ or above.
     Use `alg=:cohomology` for the default reduction.
 
+  - `:cuda_cohomology`: Hybrid implicit cohomology over F₂. Discovers apparent
+    pairs on an NVIDIA GPU and computes H₀ and the remaining reduction on the CPU.
+    Supports Rips (including sparse and edge-collapsed Rips) and 2D or 3D Cubical
+    filtrations. Load `CUDA` first on Julia 1.9 or newer. Input and returned
+    diagrams are on the host. Supports cutoffs and representative cocycles.
+
   - `:reduced_rips`: Exact Euclidean barcodes over F₂ without a dense distance matrix.
     Use `dim_max=0` for points with 1 to 16 coordinates or `dim_max=1` for 2D or 3D
     points. Uses pointwise Float64 distances, which can differ from the matrix-based
@@ -258,7 +264,30 @@ _can_reduce_alpha_dually(_, _, _, _) = false
 _try_ranked_alpha_h1!(_, _, _, _, _, _) = false
 _try_ranked_alpha_highdim!(_, _, _, _, _, _) = false
 
-function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel)
+function _ripserer(
+    ::Val{:cuda_cohomology}, filtration::AbstractFiltration, cutoff, verbose,
+    field, dim_max, reps, implicit,
+)
+    filtration isa Union{Rips,EdgeCollapsedRips,Cubical{2},Cubical{3}} ||
+        throw(ArgumentError("CUDA cohomology requires Rips, EdgeCollapsedRips, or 2D/3D Cubical"))
+    field === Mod{2} && implicit ||
+        throw(ArgumentError("CUDA cohomology requires implicit F₂ reduction"))
+    dim_max >= 0 || throw(ArgumentError("dim_max must be nonnegative"))
+    @static if VERSION < v"1.9"
+        throw(ArgumentError("CUDA cohomology requires Julia 1.9 or newer"))
+    else
+        ext = Base.get_extension(@__MODULE__, :TDARipsererCUDAExt)
+        isnothing(ext) && throw(ArgumentError("load CUDA with `using CUDA` before selecting CUDA cohomology"))
+        return _cuda_cohomology(filtration, cutoff, verbose, field, dim_max, reps)
+    end
+end
+
+function _cuda_cohomology end
+
+function _cohomology(
+    filtration, cutoff, verbose, field, dim_max, reps, implicit, parallel;
+    discover_apparent=nothing,
+)
     result = PersistenceDiagram[]
     zeroth, to_reduce, to_skip = zeroth_intervals(
         filtration, cutoff, verbose, field, _reps(reps, 0); h0_only=iszero(dim_max)
@@ -267,7 +296,7 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
     if dim_max > 0
         # Only omit pairs in the final dimension. Earlier columns are needed
         # as faces when assembling the next coboundary matrix.
-        apparent = if implicit && field === Mod{2} && cutoff >= 0 &&
+        apparent = if isnothing(discover_apparent) && implicit && field === Mod{2} && cutoff >= 0 &&
             !_reps(reps, dim_max) && !isempty(to_reduce)
             _terminal_rips_pairs(filtration, parallel)
         end
@@ -288,8 +317,13 @@ function _cohomology(filtration, cutoff, verbose, field, dim_max, reps, implicit
         end
         matrix = CoboundaryMatrix{implicit}(field, filtration, to_reduce, to_skip, context)
         for dim in 1:dim_max
+            discover = if parallel && dim >= 2 && isnothing(matrix.apparent_pairs)
+                _discover_apparent_pairs
+            else
+                discover_apparent
+            end
             diagram = compute_intervals!(matrix, cutoff, verbose, _reps(reps, dim);
-                parallel_apparent=parallel && dim >= 2 && isnothing(matrix.apparent_pairs))
+                discover_apparent=discover, keep_paired=dim < dim_max)
             push!(result, diagram)
             if dim < dim_max
                 terminal = dim + 1 == dim_max

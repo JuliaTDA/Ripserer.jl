@@ -418,7 +418,7 @@ function _apparent_cofacet(filtration, column)
     return nothing
 end
 
-function _discover_apparent_pairs(filtration, columns::Vector{S}) where {S}
+function _discover_apparent_pairs(filtration, columns::AbstractVector{S}) where {S}
     C = simplex_type(filtration, dim(S) + 1)
     matches = Vector{Union{Nothing,C}}(undef, length(columns))
     Threads.@threads for i in eachindex(columns)
@@ -427,22 +427,36 @@ function _discover_apparent_pairs(filtration, columns::Vector{S}) where {S}
     return matches
 end
 
-function _preclear_apparent_pairs!(matrix)
-    columns = matrix.columns_to_reduce
-    matches = _discover_apparent_pairs(matrix.filtration, columns)
-    sizehint!(matrix.columns_to_skip, length(matrix.columns_to_skip) + count(!isnothing, matches))
-    pairs = zip(columns, matches)
-    apparent = [(column, cofacet) for (column, cofacet) in pairs if cofacet !== nothing]
-    bulk_insert!(matrix.reduced, apparent)
+_apparent_batch_size(_, count) = count
 
-    # Retain the paired columns as faces for assembly in the next dimension.
+_preclear_apparent_pairs!(matrix) =
+    _preclear_apparent_pairs!(matrix, _discover_apparent_pairs, nothing, 0, false, true)
+
+function _preclear_apparent_pairs!(matrix, discover, intervals, cutoff, reps, keep_paired)
+    columns = matrix.columns_to_reduce
+    isempty(columns) && return columns
+    batch_size = _apparent_batch_size(discover, length(columns))
     keep = 0
-    for i in eachindex(columns)
-        if matches[i] === nothing
-            keep += 1
-            columns[keep] = columns[i]
-        else
-            push!(matrix.columns_to_skip, columns[i])
+    for lo in 1:batch_size:length(columns)
+        batch = view(columns, lo:min(lo + batch_size - 1, length(columns)))
+        matches = discover(matrix.filtration, batch)
+        apparent = [(column, cofacet) for (column, cofacet) in zip(batch, matches) if cofacet !== nothing]
+        bulk_insert!(matrix.reduced, apparent)
+        if cutoff < 0
+            for (column, cofacet) in apparent
+                pivot = ChainElement{typeof(cofacet),field_type(matrix)}(cofacet)
+                int = interval(matrix, column, pivot, cutoff, reps)
+                isnothing(int) || push!(intervals, int)
+            end
+        end
+        # Compact columns in place and retain paired faces if another matrix follows.
+        for (column, cofacet) in zip(batch, matches)
+            if cofacet === nothing
+                keep += 1
+                columns[keep] = column
+            elseif keep_paired
+                push!(matrix.columns_to_skip, column)
+            end
         end
     end
     return resize!(columns, keep)
@@ -453,7 +467,7 @@ end
 
 Compute all intervals by fully reducing `matrix`.
 """
-function compute_intervals!(matrix, cutoff, verbose, reps; parallel_apparent=false)
+function compute_intervals!(matrix, cutoff, verbose, reps; discover_apparent=nothing, keep_paired=true)
     ###
     ### Set up output.
     ###
@@ -462,10 +476,10 @@ function compute_intervals!(matrix, cutoff, verbose, reps; parallel_apparent=fal
     ###
     ### Apparent pair stuff.
     ###
-    columns = if parallel_apparent
-        _preclear_apparent_pairs!(matrix)
-    else
+    columns = if isnothing(discover_apparent)
         handle_apparent_pairs!(matrix, intervals, cutoff, verbose, reps)
+    else
+        _preclear_apparent_pairs!(matrix, discover_apparent, intervals, cutoff, reps, keep_paired)
     end
 
     ###

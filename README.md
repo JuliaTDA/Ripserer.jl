@@ -56,6 +56,32 @@ loop = only(h1)
   provides diagram distances, kernels, and feature vectors.
 - [TDAplots.jl](https://github.com/JuliaTDA/TDAplots.jl) provides Makie visualizations.
 
+## GPU persistent homology
+
+On Julia 1.9 or newer with a CUDA-capable NVIDIA GPU, add `CUDA` 5 to your
+environment and select the optional backend.
+
+```julia
+using TDARipserer, CUDA
+
+points = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+rips = ripserer(points; alg=:cuda_cohomology, dim_max=1)
+cubical = ripserer(Cubical, [1 0 0; 0 2 0; 0 0 0]; alg=:cuda_cohomology)
+```
+
+The GPU finds apparent pairs over F₂ for dense and sparse Vietoris–Rips,
+edge-collapsed Rips, and vertex lower-star cubical filtrations in 2D and 3D.
+Filtration construction, H₀, and the remaining reduction run on the CPU.
+Results use the usual diagrams, including essential intervals, birth and
+death cells, and optional representative cocycles. The backend copies
+the graph or cubemap to device memory and processes columns in batches.
+Sparse graphs stay sparse during transfer. Transfer and compilation costs
+can dominate small problems.
+
+To run the optional GPU parity tests from this checkout, use
+`julia --project=/path/to/environment test/cuda.jl` with this package and CUDA
+in the environment.
+
 ## Fork scope and compatibility
 
 This is an independent home for experimental filtrations, algorithms and

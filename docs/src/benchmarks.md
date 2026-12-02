@@ -11,6 +11,102 @@ records backend selection, validation and cases where tradeoffs change with
 input shape. Distinguish cold calls, warm calls, and whole-process timing
 when comparing results.
 
+## CUDA cohomology
+
+The fastest tested CPU path completed all ten full workloads sooner on
+the RTX 4070 Laptop GPU test machine. The CUDA calls took 1.12× to 28.00×
+as long. CUDA sped up isolated apparent-pair discovery by 1.71× to 5.98×,
+including transfers, on the same columns.
+
+### Full computation
+
+Times are the median of seven warm calls in milliseconds. The last column
+divides CUDA time by the fastest CPU time, using unrounded medians.
+`Default` is `alg=:cohomology`.
+
+| Input | Highest dimension | Threshold | Default CPU | Fastest CPU | CUDA | CUDA / fastest CPU |
+|:--|:--|--:|--:|:--|--:|--:|
+| Klein, 128 points, dense Rips | H₂ | 1.5 | 2.35 | 2.35 (default) | 4.79 | 2.03× |
+| Klein, 256 points, dense Rips | H₂ | 1.5 | 15.99 | 15.74 (`parallel_cohomology`) | 48.28 | 3.07× |
+| Klein, 384 points, dense Rips | H₂ | 1.5 | 51.95 | 51.95 (default) | 421.10 | 8.11× |
+| Klein, 256 points, edge-collapsed Rips | H₂ | 1.5 | 1.75 | 1.75 (default) | 1.96 | 1.12× |
+| O(3), 160 points, dense Rips | H₃ | 2.2 | 162.31 | 59.62 (`redzed`) | 206.65 | 3.47× |
+| Torus, 768 points, sparse Rips | H₂ | 0.4 | 1.10 | 1.10 (default) | 1.27 | 1.15× |
+| Lena, 128 × 128 | H₁ | maximum grade | 4.15 | 0.37 (`cubical_union_find`) | 4.35 | 11.66× |
+| Lena, 256 × 256 | H₁ | maximum grade | 20.36 | 1.15 (`cubical_union_find`) | 20.45 | 17.80× |
+| Bonsai, 24³ | H₂ | maximum grade | 11.02 | 1.20 (`cubical_union_find`) | 13.39 | 11.16× |
+| Bonsai, 40³ | H₂ | maximum grade | 211.27 | 7.75 (`cubical_union_find`) | 216.98 | 28.00× |
+
+### Apparent-pair discovery
+
+For Rips in H₂ and above, the CPU scanner is the explicit discovery routine
+used by `parallel_cohomology` when its packed path is unavailable. The cubical
+probe uses the same scanner as a reference. Both arms produced the same matches.
+
+| Input | Dimension | Columns | CPU (ms) | CUDA (ms) | CPU / CUDA |
+|:--|:--|--:|--:|--:|--:|
+| Klein, 256 points | H₂ | 175,409 | 28.55 | 6.67 | 4.28× |
+| O(3), 160 points | H₃ | 103,884 | 34.12 | 5.71 | 5.98× |
+| Lena, 256 × 256 | H₁ | 65,025 | 1.37 | 0.80 | 1.71× |
+
+The default dense Rips path can omit apparent columns during terminal
+assembly using its packed adjacency. The CUDA path assembles the columns
+on the host and inserts GPU matches explicitly into the CPU pivot store.
+For the 384-point Klein case, median cumulative host allocations were
+280.81 MiB on the CUDA path and 11.83 MiB on the default CPU path. For
+cubical data, the specialized CPU path uses primal and dual union-find
+and clears cells before reducing any remaining 3D H₁ columns.
+
+### Method and reproduction
+
+Measured on 2 December 2026 with an Intel Core i9-13980HX, an NVIDIA GeForce
+RTX 4070 Laptop GPU with 8 GiB of VRAM, driver 580.178.04, Julia 1.12.5,
+CUDA.jl 5.11.3, one Julia thread, and one BLAS thread. The CUDA implementation
+was in the TDARipserer working tree based on `13fe969`. TDAPersistenceDiagrams
+was at `6d9b473`. The main run used a 256 MiB CUDA.jl allocation limit and
+peaked at 2.15 GiB of RSS. The highest process VRAM sample recorded by
+`nvidia-smi` at one-second intervals was 172 MiB, including the CUDA context.
+The edge-collapse case ran in a separate process with the same benchmark settings.
+
+The benchmark uses F₂, `cutoff=0`, and `reps=false`. Each timed full call
+starts from a host distance matrix, sparse adjacency matrix, image, or volume.
+The timings include filtration construction, H₀, reduction, diagram creation
+and, for CUDA, allocation, transfers, and synchronization. File parsing and
+point-to-distance or radius-graph construction happen before timing. Each
+path warms up before seven timed calls. The script alternates the order of
+the paths, collects garbage before each measurement, and checks the complete
+multiset of barcode endpoints through the requested dimension after every
+call, including essential intervals.
+
+The Rips cases take the first rows of the named point datasets. The dense
+distance matrices use Float32, and the sparse torus adjacency uses Float64.
+The cubical cases take the first indices along each axis of the original
+Float64 images and volumes. The apparent-pair measurements prepare the
+columns once, then time discovery on those same columns. CUDA discovery
+includes uploading the graph or cubemap, uploading column batches, and
+downloading and reconstructing matches on the host.
+
+Run these commands from the TDARipserer checkout with
+`TDAPersistenceDiagrams.jl` available as a sibling checkout.
+
+```sh
+bench_env=$(mktemp -d)
+julia --project="$bench_env" -e '
+    using Pkg
+    Pkg.develop([PackageSpec(path=abspath("../TDAPersistenceDiagrams.jl")),
+                 PackageSpec(path=pwd())])
+    Pkg.add([PackageSpec(name="CUDA", version="5.11.3"),
+             PackageSpec(name="CSV", version="1.3.0")])
+'
+JULIA_NUM_PRECOMPILE_TASKS=1 JULIA_CUDA_HARD_MEMORY_LIMIT=256MiB \
+    julia --startup-file=no --threads=1 --heap-size-hint=768M --project="$bench_env" \
+    benchmark/cuda_cohomology.jl 7 > cuda_cohomology.csv
+```
+
+The CSV records each timed sample and the cumulative host and device bytes
+allocated by the call. [Benchmark script](https://github.com/JuliaTDA/Ripserer.jl/blob/master/benchmark/cuda_cohomology.jl)
+· [Raw samples](https://github.com/JuliaTDA/Ripserer.jl/blob/master/benchmark/cuda_cohomology.csv)
+
 ## Historical upstream benchmark
 
 The following tables show benchmarks that compare Ripserer's performance with
