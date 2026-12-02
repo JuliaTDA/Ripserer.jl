@@ -130,11 +130,13 @@ function _adjacency_matrix(dicts)
     adj_is = Int[]
     adj_js = Int[]
     adj_vs = Bool[]
-    for (index, _) in dicts[2]
-        u, v = _vertices(index, Val(2))
-        append!(adj_is, (u, v))
-        append!(adj_js, (v, u))
-        append!(adj_vs, (true, true))
+    if length(dicts) >= 2
+        for (index, _) in dicts[2]
+            u, v = _vertices(index, Val(2))
+            append!(adj_is, (u, v))
+            append!(adj_js, (v, u))
+            append!(adj_vs, (true, true))
+        end
     end
     return sparse(adj_is, adj_js, adj_vs, nv, nv)
 end
@@ -183,3 +185,14 @@ Custom(args...; kwargs...) = Custom{Int}(args...; kwargs...)
 simplex_dicts(cf::Custom) = cf.dicts
 adjacency_matrix(cf::Custom) = cf.adj
 threshold(cf::Custom) = cf.threshold
+
+function index_overflow_check(cf::Custom, ::Type{F}, dim_max,
+    message="$cf overflows in $(dim_max)D. Try using a bigger index type or lower `dim_max`",
+) where {F}
+    n = nv(cf)
+    for d in 0:min(dim_max + 1, dim(cf))
+        isempty(cf.dicts[d + 1]) && continue
+        index_overflow_check(simplex_type(cf, d), F, n, message)
+    end
+    return nothing
+end

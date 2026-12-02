@@ -72,6 +72,13 @@ end
     @test ripserer(dist) == ripserer(cf)
 end
 
+@testset "Zero-dimensional custom filtration" begin
+    f = Custom([(1,) => 2.0])
+    d0, d1, d2 = ripserer(f; dim_max=2)
+    @test d0 == [(2.0, Inf)]
+    @test isempty(d1) && isempty(d2)
+end
+
 @testset "Custom filtration vs sparse Rips" begin
     spdist = sparse([
         0 1 0 0 0 1
